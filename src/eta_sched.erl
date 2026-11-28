@@ -278,10 +278,17 @@ A step ends in a time-out under one of these conditions:
 
 - The process is still suspended when a wait of 5 ms for a trace event ends.
   The resume had no effect.
-- The awaited trace event does not arrive during 200 waits of 5 ms each, while
-  the process is alive and not suspended.
-- The scheduler handles 100000 trace events without the awaited event, or the
-  process is scheduled out 100000 times without blocking.
+- The awaited trace event does not arrive during the time of the option
+  `step_timeout`, while the process is alive and not suspended. The default is
+  1000 ms. The scheduler waits in periods of 5 ms.
+- The scheduler handles as many trace events as the option `max_step_events`
+  without the awaited event, or the process is scheduled out that many times
+  without blocking. The default is 100000.
+
+A process that computes for longer than `step_timeout` without a `receive`
+reaches the second condition. Examples are an interpreter that runs a guest
+program, a long NIF and a large computation in one callback. Raise the 2
+options for such a system. See `new/1`.
 
 *This documentation is LLM-generated. See the AI disclosure in `README.md`.*
 """.
@@ -418,7 +425,8 @@ A step ends in a time-out under one of these conditions:
 -define(EXITED_TIMEOUT, 5000).
 
 %% A step should never take this many scheduling events; bailing out beats hanging
-%% a test suite on a process that never blocks.
+%% a test suite on a process that never blocks. The default of the option
+%% `max_step_events`.
 -define(MAX_EVENTS_PER_STEP, 100000).
 
 %% How long to wait for a scheduling event before looking at the process to see
@@ -438,7 +446,13 @@ A step ends in a time-out under one of these conditions:
 %% the clock: keep waiting while it is alive and not suspended, since the event
 %% is then either in flight or imminent. The bound survives only to stop a
 %% genuinely wedged process hanging a test suite, which is why it is generous.
+%%
+%% The option `step_timeout` sets the bound in milliseconds. This is its default:
+%% 200 polls of ?EVENT_POLL ms.
 -define(EVENT_PATIENCE, 200).
+
+%% The value of a step limit that is `infinity`. The limits are counted down.
+-define(NO_LIMIT, (1 bsl 62)).
 
 %% Bound on waiting for erlang:trace_delivered/1 to report the trace stream drained.
 -define(DELIVERED_TIMEOUT, 5000).
@@ -543,11 +557,16 @@ A step ends in a time-out under one of these conditions:
     %% Processes found parked in `code_server` at the moment a run gave up. See
     %% `note_cold_code/1`; any entry means the run's quiescence was a lie.
     cold_code = [] :: [cold()],
-    steps = 0 :: non_neg_integer()
+    steps = 0 :: non_neg_integer(),
+    %% The 2 limits of a step, from the options `step_timeout` and
+    %% `max_step_events`: the number of polls of ?EVENT_POLL ms to wait for one
+    %% trace event, and the number of trace events of one step.
+    patience = ?EVENT_PATIENCE :: pos_integer(),
+    max_events = ?MAX_EVENTS_PER_STEP :: pos_integer()
 }).
 
-%% A step is internally bounded (?MAX_EVENTS_PER_STEP, ?EVENT_PATIENCE,
-%% ?DELIVERED_TIMEOUT) and a run is bounded by MaxSteps, so the call cannot hang
+%% A step is internally bounded (the options `max_step_events` and
+%% `step_timeout`, and ?DELIVERED_TIMEOUT) and a run is bounded by MaxSteps, so the call cannot hang
 %% for reasons a caller-side timeout would diagnose better than the bounds do.
 -define(CALL_TIMEOUT, infinity).
 
@@ -566,11 +585,23 @@ new() ->
 -doc """
 Starts a scheduler process and returns a handle to it.
 
-`Opts` has 2 keys:
+`Opts` has 4 keys:
 
 - `seed`: an integer that determines the choices of `run/2`. The default is 0.
 - `preempt`: the probability, from 0.0 to 1.0, that `preempt/0` yields. The
   default is 0.0. See `preempt/0`.
+- `step_timeout`: the real time in milliseconds that the scheduler waits for a
+  scheduling event of the stepped process, or `infinity`. The default is 1000.
+  The scheduler rounds the value up to a multiple of 5 ms.
+- `max_step_events`: the number of trace events that one step may have, or
+  `infinity`. The default is 100000.
+
+A step that exceeds one of the 2 limits ends in a time-out. The scheduler
+suspends the process where it is and adds 1 to `timeouts` of `stats/1`, and the
+seed does not reproduce the run. Raise both limits for a system in which a
+process computes for a long time between 2 `receive` expressions. A larger
+limit does not change a run that stays below the default. It only delays the
+report of a process that never blocks.
 
 The scheduler is linked to the caller. When the driver exits, the scheduler
 exits and the suspensions that the scheduler holds end. The system under test
@@ -580,12 +611,35 @@ One VM runs one scheduler at a time. A second scheduler fails to start with the
 reason `{eta_sched, {scheduler_in_use, Owner, Hint}}`.
 """.
 -endif.
--spec new(#{seed => integer(), preempt => float()}) -> sched().
+-spec new(#{
+    seed => integer(),
+    preempt => float(),
+    step_timeout => pos_integer() | infinity,
+    max_step_events => pos_integer() | infinity
+}) -> sched().
 new(Opts) ->
     case maps:get(preempt, Opts, 0.0) of
         P when is_number(P), P >= 0, P =< 1 -> ok;
         Bad -> error({eta_sched, {bad_preempt, Bad, <<"expected a number from 0.0 to 1.0">>}})
     end,
+    lists:foreach(
+        fun(Key) ->
+            case maps:get(Key, Opts, infinity) of
+                infinity ->
+                    ok;
+                N when is_integer(N), N > 0 ->
+                    ok;
+                BadLimit ->
+                    error(
+                        {eta_sched,
+                            {bad_step_limit, Key, BadLimit, <<
+                                "expected a positive integer or infinity"
+                            >>}}
+                    )
+            end
+        end,
+        [step_timeout, max_step_events]
+    ),
     {ok, Pid} = gen_server:start_link(?MODULE, Opts, []),
     {eta_sched, Pid}.
 
@@ -2179,7 +2233,18 @@ init(Opts) ->
     %% A traced process then produces a `call` trace event for each call to
     %% `erlang:exit/2`. See `settle_in_step/3`.
     _ = erlang:trace_pattern({erlang, exit, 2}, true, []),
-    {ok, #st{rand = rand:seed_s(exsss, {Seed, Seed + 1, Seed + 2})}}.
+    {ok, #st{
+        rand = rand:seed_s(exsss, {Seed, Seed + 1, Seed + 2}),
+        patience = step_patience(maps:get(step_timeout, Opts, ?EVENT_POLL * ?EVENT_PATIENCE)),
+        max_events = step_limit(maps:get(max_step_events, Opts, ?MAX_EVENTS_PER_STEP))
+    }}.
+
+%% The number of polls of ?EVENT_POLL ms for a time-out in milliseconds.
+step_patience(infinity) -> ?NO_LIMIT;
+step_patience(Ms) -> (Ms + ?EVENT_POLL - 1) div ?EVENT_POLL.
+
+step_limit(infinity) -> ?NO_LIMIT;
+step_limit(N) -> N.
 
 handle_call({register, Pids}, _From, St) ->
     {reply, ok, do_register(St, Pids)};
@@ -2906,10 +2971,11 @@ note_quiescence(
     St1#st{ran_on = RanOn + 1, mid_step = MidStep#{Id => true}};
 note_quiescence(St = #st{timeouts = Timeouts, mid_step = MidStep}, Id, Pid, timeout, _QueueAfter) ->
     logger:warning(
-        "eta_sched: no scheduling event for ~p within ~wms, so it was suspended "
-        "mid-step. This run's interleaving is partly wall clock and its seed will "
-        "not reproduce. See stats/1's `timeouts`.",
-        [Pid, ?EVENT_POLL * ?EVENT_PATIENCE]
+        "eta_sched: ~p did not reach a receive within the limits of a step "
+        "(step_timeout ~wms, max_step_events ~w), so it was suspended mid-step. "
+        "This run's interleaving is partly wall clock and its seed will not "
+        "reproduce. See stats/1's `timeouts` and the options of new/1.",
+        [Pid, ?EVENT_POLL * St#st.patience, St#st.max_events]
     ),
     St#st{timeouts = Timeouts + 1, mid_step = MidStep#{Id => true}}.
 
@@ -2993,11 +3059,11 @@ cold_site(_) ->
 %% everything it would otherwise conclude from the mailbox as unreliable.
 -spec await_quiescent(#st{}, pid()) -> {blocked | timeout, #st{}}.
 await_quiescent(St, Pid) ->
-    case await_event(St, Pid, in, ?MAX_EVENTS_PER_STEP) of
+    case await_event(St, Pid, in, St#st.max_events) of
         %% A process that exited did finish; there is nothing left to strand.
         {exited, St1} -> {blocked, St1};
         {timeout, St1} -> {timeout, St1};
-        {ok, St1} -> await_block(St1, Pid, ?MAX_EVENTS_PER_STEP)
+        {ok, St1} -> await_block(St1, Pid, St1#st.max_events)
     end.
 
 -spec await_block(#st{}, pid(), non_neg_integer()) -> {blocked | timeout, #st{}}.
@@ -3144,7 +3210,7 @@ settle_in_step(St0, Pid, Budget) ->
 -spec await_event(#st{}, pid(), in | out, non_neg_integer()) ->
     {ok | exited | timeout, #st{}}.
 await_event(St, Pid, Want, Budget) ->
-    await_event(St, Pid, Want, Budget, ?EVENT_PATIENCE).
+    await_event(St, Pid, Want, Budget, St#st.patience).
 
 -spec await_event(#st{}, pid(), in | out, non_neg_integer(), non_neg_integer()) ->
     {ok | exited | timeout, #st{}}.

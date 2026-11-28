@@ -591,10 +591,51 @@ in `eta_transform` and `eta_sched:preempt/0`.
   shared state itself, skip the check while `eta_sched:preempted(Pid)` is `true`
   for the process that writes the state.
 - A replay and a shrink need the same value of the option.
+- A step also ends inside a callback without the option, when the callback
+  calls another scheduled process and waits for the answer. An example is a
+  `gen_server:call/2` between 2 writes. `check/1` can then see the state
+  between the 2 writes, and `eta_sched:preempted/1` is `false` for the
+  process, because the process does not wait at a preemption point. Write the
+  values that belong together in one call, or keep the call out of the code
+  between the writes. This case appeared when a harness returned a service
+  process of a library from `processes/1`: a call that had been outside the
+  schedule became a point at which a step ends.
 - `sched.preempt_points` and `sched.preemptions` of the result count the
   declared calls that ran and the calls that yielded. Assert that
   `preemptions` is above 0, so that a test does not pass because no call was
   declared.
+
+### A process that computes for longer than 1 second ends its step in a time-out
+
+A step has 2 limits. A step that exceeds one of them ends in a time-out: the
+scheduler suspends the process where it is, at a point that the real clock
+chose, and the seed does not reproduce the run.
+
+| Option of `eta_run:run/2` and `eta_sched:new/1` | Default | Limit |
+|---|---|---|
+| `step_timeout` | 1000 | Milliseconds of real time that the scheduler waits for a scheduling event of the stepped process |
+| `max_step_events` | 100000 | Trace events of one step. The VM schedules a process out and in each time that the process has used its reductions, and each time is an event. |
+
+**Symptom.** The result has `sched.timeouts` above 0, `audit/1` returns
+`{suspect, [{timeouts, N}]}`, and the scheduler logs a warning that names the
+process and both limits.
+
+**Cause.** A process runs for a long time between 2 `receive` expressions.
+Examples:
+
+- an interpreter that runs a guest program in one Erlang process
+- a long NIF or a dirty NIF
+- a large computation in one callback
+
+**Correction.** Raise both options. Each one also takes `infinity`. A larger
+limit does not change a run in which every step stays below the default. It
+delays only the report of a process that never reaches a `receive`.
+
+Measured with a Linux kernel as a WebAssembly guest, where each kernel task is
+one Erlang process that computes for several seconds between 2 calls that
+block. With the default of each limit, a boot had a time-out. With a
+`step_timeout` of 600000 and a `max_step_events` of 100000000, 9 boots of 3
+seeds had 0 time-outs, and each seed gave 1 trace.
 
 ### The scheduler is unverified above a few hundred processes
 
@@ -630,6 +671,27 @@ processes also isolate crashes and memory. See
 that per-run state inside one VM is a large change.
 
 ## Time hazards
+
+### The clock does not move during a step
+
+The virtual clock moves only when the driver advances it, between steps. 2
+clock reads in one step return the same value, however long the process
+computes between them.
+
+**Symptom.** A process that waits in a loop for the time to pass never leaves
+the loop. The step ends in a time-out, or the run does not end.
+
+**Cause.** The loop reads the clock and does not reach a `receive`. Examples
+are a busy wait, a calibration loop, and a guest program in an interpreter
+that polls its clock. The option `busy_steps` does not help: it advances the
+clock after a number of steps, and the loop is inside one step.
+
+**Correction.** Replace the loop with `timer:sleep/1` or a `receive ... after`
+in a transformed module, so that the wait is a deadline of the virtual clock.
+For a guest program that cannot change, add an offset to the clock that the
+guest sees, and increase the offset on each clock read of the guest. The time
+of the guest is then a function of the work that the guest did. A Linux kernel
+as a WebAssembly guest booted with an offset of 1 ms for each clock read.
 
 ### The wall clock is derived from the seed
 
@@ -784,6 +846,15 @@ The process is blocked on a time-out, not on a message. `eta_sched` determines
 which process is runnable by inspecting mailboxes. The mailbox of the
 sleeping process is empty, so `eta_sched` never steps the process. Only the
 real clock can end the wait, and the driver does not control the real clock.
+
+The same holds for every `receive ... after` in an untransformed module, also
+in a dependency. No statistic reports the case, and `audit/1` returns `ok`.
+The run continues without the process. An example from a WebAssembly runtime:
+the Go runtime sleeps 1 ms through the import `poll_oneoff` when a program
+panics, and the runtime implemented the import with a `receive ... after`. The
+guest was never stepped again, so the panic gave no output and no exit.
+Rewrite the dependency with `Eta.Beam.instrument/1`, or replace the function
+with one in a transformed module.
 
 **In the driver.** Do not execute a transformed sleep on the process of the
 driver. The clock advances only to the deadlines of processes that the
@@ -1017,6 +1088,26 @@ runnable, and the replay returns `{error, {diverged, _, _}}`. "The fix works"
 is a claim about the whole system. Use `eta_run:sweep/3` to test it.
 
 ## Fault injection hazards
+
+### Before a topology is declared, every send is faultable
+
+**Symptom.** `init/2` does not return, for some seeds only.
+
+**Cause.** A process of the system sends a message to the driver from a
+transformed module, for example `Parent ! {ready, self()}`, and the driver
+waits for it in `init/2`. The run has a network with a policy that drops or
+delays messages. The first call to `eta_net:place/2`, `eta_net:attach/2` or
+`eta_net:register_name/3` declares the topology. Before that call, every send
+is faultable, also a send to the driver. The policy drops the message, or
+delays it on the virtual clock, which does not move during `init/2`.
+
+**Correction.** One of the following:
+
+- Start the network without faults, and call `eta_net:set_policy/1` at the
+  end of `init/2`.
+- Declare the topology before the processes send. The driver is then neither
+  placed nor attached, and a send to it is not faultable.
+- Send the message from a module that is built without the transform.
 
 ### A seeded fault schedule starts where the seed is applied
 

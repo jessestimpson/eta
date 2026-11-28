@@ -282,6 +282,15 @@ Every option has a default.
   `eta_sched:preempt/0`. With a probability above 0.0, another process can run
   between 2 calls of one callback, as on the BEAM. A replay needs the same
   value. See `eta_sched:preempt/0`.
+- `step_timeout` (default 1000) and `max_step_events` (default 100000): the 2
+  limits of one step of `eta_sched`. `step_timeout` is the real time in
+  milliseconds that the scheduler waits for a scheduling event of the stepped
+  process. `max_step_events` is the number of trace events of one step. Each
+  option also takes `infinity`. A step that exceeds a limit ends in a time-out:
+  the result counts it in `sched.timeouts`, and `audit/1` reports the run.
+  Raise both for a system in which a process computes for longer than 1 second
+  between 2 `receive` expressions, such as an interpreter that runs a guest
+  program. See `eta_sched:new/1`.
 - `busy_steps` (default `infinity`): the number of actions without a clock
   advance after which the driver advances the clock to the next deadline. The
   clock otherwise moves only when no process is runnable. A system that spins
@@ -904,7 +913,12 @@ drive(Mod, Opts, Source) ->
     ok = eta_rand:start(#{seed => Seed}),
     try
         {ok, Sut} = Mod:init(Seed, maps:get(config, Opts, #{})),
-        Sched0 = eta_sched:new(#{seed => Seed, preempt => maps:get(preempt, Opts, 0.0)}),
+        Sched0 = eta_sched:new(
+            maps:merge(
+                #{seed => Seed, preempt => maps:get(preempt, Opts, 0.0)},
+                maps:with([step_timeout, max_step_events], Opts)
+            )
+        ),
         Sched = eta_sched:register(Sched0, Mod:processes(Sut)),
         %% Snapshot here rather than at the top: whatever `init/2` loaded was
         %% loaded before a scheduler existed, which is exactly where a system is
