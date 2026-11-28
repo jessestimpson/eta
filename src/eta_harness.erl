@@ -44,8 +44,8 @@ A harness that breaks one of them can fail without reporting an error.
 
 - `init/2` must return with the system quiescent.
 - `execute/2` must not block.
-- `check/1`, `check_final/2` and `settle_done/1` must not call a scheduled
-  process.
+- `processes/1`, `labels/1`, `check/1`, `check_final/2` and `settle_done/1` must
+  not call a scheduled process.
 
 The sections below give the reason for each requirement.
 
@@ -69,6 +69,11 @@ it.
   full set on every call.
 - The order of the list must be the same on every run. `eta_sched` assigns ids in
   registration order, and the trace records ids.
+- The callback must not call a scheduled process. After `init/2` the processes
+  are suspended, and a `gen_server:call/2` to one of them from this callback
+  ends in a time-out after 5 seconds of real time. Read every pid that the
+  callback needs in `init/2`, before the processes are registered, and keep the
+  pids in the state.
 
 ## `generate(State, Rand)`
 

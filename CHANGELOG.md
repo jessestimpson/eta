@@ -14,6 +14,12 @@
   function behind the attribute. `eta_sched:preempted/1` tells a harness whether
   a process waits at a preemption point. The `sched` statistics have the new
   counters `preempt_points` and `preemptions`.
+- The 2 limits of a step are options: `step_timeout` (default 1000 ms) and
+  `max_step_events` (default 100000), for `eta_sched:new/1` and
+  `eta_run:run/2`. Each one also takes `infinity`. Both were constants. A
+  system in which a process computes for longer than 1 second between 2
+  `receive` expressions, such as an interpreter that runs a guest program,
+  had a step time-out in each run.
 - `eta_run:sweep/3` runs a list of seeds, stops at the first run that does not
   pass, and shrinks the trace of a violation. With the option `audit`, a run
   that passes its invariants and fails `eta_run:audit/1` does not pass.

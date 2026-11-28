@@ -438,6 +438,8 @@ The table lists the most commonly used options of `eta_run:run/2`. The
 | `check_timeout` | 5000 | Milliseconds of real time an invariant may take before the run reports `check_blocked` |
 | `preload` | `[]` | Applications to load before the run starts. Name the application under test. |
 | `preempt` | 0.0 | Probability that a preemption point yields. See [Hazards](05-gotchas.md), "The code of one callback is atomic in a run". |
+| `step_timeout` | 1000 | Milliseconds of real time that one step may wait for a scheduling event, or `infinity`. See [Hazards](05-gotchas.md), "A process that computes for longer than 1 second ends its step in a time-out". |
+| `max_step_events` | 100000 | Number of trace events that one step may have, or `infinity`. See the same section. |
 | `log` | `true` | Collect an `eta_log` record of the run |
 
 Three options need an explanation.
