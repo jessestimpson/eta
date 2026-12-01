@@ -218,8 +218,9 @@ ids and not pids, because the pids of two runs differ.
 
 ## Statistics
 
-`stats/1` returns the statistics of a run. Four fields report a loss of
-determinism: `adopted_late`, `timeouts`, `ran_on` and `cold_code`.
+`stats/1` returns the statistics of a run. Five fields report a loss of
+determinism: `adopted_late`, `timeouts`, `ran_on`, `outside_calls` and
+`cold_code`.
 
 ## Determinism
 
@@ -230,6 +231,7 @@ A seed reproduces a run only when `stats/1` reports all of the following:
 | `adopted_late` | 0 | A child ran before the scheduler suspended it. | Build the spawning module with `eta_transform`, or instrument it. |
 | `timeouts` | 0 | A step was suspended at a point that the real clock chose. | None. The run is not replayable. |
 | `ran_on` | 0 | A process ran on after its step had ended as a block, woken by something outside the schedule. | Point the call that waits on a process the scheduler does not own at a function that works in the calling process, as `eta_transform` does for `file`. |
+| `outside_calls` | 0 | A process made a `gen_server` call to a process that the scheduler does not own, such as `file_server_2`. | Point the call at a function that works in the calling process, or return the called process from `processes/1` of the harness. |
 | `cold_code` | `[]` | A process waited on `code_server` when a run ended. | Call `eta_run:preload/1`. |
 
 ## Limitations
@@ -253,7 +255,14 @@ A seed reproduces a run only when `stats/1` reports all of the following:
   scheduler confirms the block, and run on after its step ended. The scheduler
   sees it from the process's trace events after the step, logs a warning, adds
   1 to `ran_on` and keeps the process runnable, as after a time-out. A process
-  that ran on and blocked again in the same function is not seen.
+  that ran on and blocked again in the same function is not seen by `ran_on`.
+- **Calls to a process outside the schedule.** `outside_calls` counts every
+  step in which the stepped process sends a `'$gen_call'` to a live process
+  that the scheduler does not own. The count does not depend on the time of
+  the answer, so it is the same in every run of one code path. A wait on such
+  a process by another protocol is not counted. Examples are an I/O request to
+  the `user` process and a request to `code_server`. A call that `eta_net`
+  delays is sent by a timer and not by the stepped process, and is not counted.
 - **Pid order.** The term order of pids is their creation order only until
   the VM has created about as many processes as its process limit
   (`erlang:system_info(process_limit)`, 1,048,576 by default). After that the
@@ -550,6 +559,14 @@ options for such a system. See `new/1`.
     %% Steps that ended as a block, after which the process ran on. See
     %% `note_running/2`; any nonzero value means the run is not replayable.
     ran_on = 0 :: non_neg_integer(),
+    %% Steps in which the process made a `gen_server` call to a process that the
+    %% scheduler does not own, and the calls that are already logged. See
+    %% `note_outside_call/2`.
+    outside_calls = 0 :: non_neg_integer(),
+    outside_logged = #{} :: #{{term(), term()} => true},
+    %% The first such call of the step in progress: the destination and the
+    %% request.
+    outside_call :: {term(), term()} | undefined,
     %% The highest pid among the children seen so far, and the number of
     %% children whose pid compares below it. See `note_pid_order/2`.
     pid_high :: pid() | undefined,
@@ -1933,14 +1950,15 @@ Returns the statistics of the run as a map.
 | `adopted_late` | The number of children that were adopted after they had started to run. | 0 |
 | `timeouts` | The number of steps that ended before the process reached a `receive`. | 0 |
 | `ran_on` | The number of steps that ended as a block, after which the process ran on because something outside the schedule woke it. | 0 |
+| `outside_calls` | The number of steps in which the process made a `gen_server` call to a process that the scheduler does not own. | 0 |
 | `cold_code` | A list of `t:cold/0`, one for each process that waited on `code_server` when a run ended. | `[]` |
 | `pid_reuse` | The number of children whose pid compares below the pid of an earlier child. See "Limitations" in the module documentation. | 0, if the system or its harness depends on the order of pids |
 | `unpinned` | The number of processes that a pinned replay adopted with no pinned id. See `pin_mode/2`. | 0 in a run without pinning and in a replay that follows its trace |
 | `preempt_points` | The number of calls of `preempt/0` by a stepped process, while the probability of the `preempt` option is above 0.0. | Any |
 | `preemptions` | The number of those calls that yielded. | Any |
 
-A non-zero `adopted_late`, `timeouts` or `ran_on`, or a non-empty `cold_code`,
-means that the seed does not reproduce the run. See "Determinism" in the module
+A non-zero `adopted_late`, `timeouts`, `ran_on` or `outside_calls`, or a
+non-empty `cold_code`, means that the seed does not reproduce the run. See "Determinism" in the module
 documentation.
 
 Each `cold_code` entry gives the process and the frame of the system under test
@@ -2287,6 +2305,7 @@ handle_call(stats, _From, St) ->
         adopted_late = Late,
         timeouts = Timeouts,
         ran_on = RanOn,
+        outside_calls = OutsideCalls,
         cold_code = Cold,
         fresh = Fresh,
         pid_reuse = PidReuse
@@ -2298,6 +2317,7 @@ handle_call(stats, _From, St) ->
         adopted_late => Late,
         timeouts => Timeouts,
         ran_on => RanOn,
+        outside_calls => OutsideCalls,
         cold_code => Cold,
         %% Children whose pid compares below the pid of an earlier child. See
         %% `note_pid_order/2`.
@@ -2714,6 +2734,7 @@ do_step(St00 = #st{procs = Procs}, Id) ->
             last_mfa = undefined,
             ran_into = undefined,
             last_send = undefined,
+            outside_call = undefined,
             mid_step = maps:remove(Id, St00#st.mid_step)
         },
         Id,
@@ -2729,7 +2750,11 @@ do_step(St00 = #st{procs = Procs}, Id) ->
     safe_resume(Pid),
     {Quiescence, St1} = await_quiescent(St0, Pid),
     true = ets:delete(?ACTIVE, stepping),
-    St2 = St1#st{steps = St1#st.steps + 1, choices = [Id | St1#st.choices]},
+    %% The call is counted here, before the 2 ends of a step below, so that a
+    %% process that calls and exits in the same step is counted too.
+    St2 = note_outside_call(
+        St1#st{steps = St1#st.steps + 1, choices = [Id | St1#st.choices]}, Pid
+    ),
     %% Reading the status and then acting on it is a read followed by an action on
     %% something that can change in between, so the two are taken as one: hold the
     %% process first, and let a failure to hold it *be* the death.
@@ -2790,6 +2815,81 @@ dest_string(To) when is_pid(To) ->
     end;
 dest_string(To) ->
     io_lib:format("~p", [To]).
+
+%% A send of the stepped process. The last send is kept for the warning of
+%% `ran_on`. The first `gen_server` call of the step to a process that the
+%% scheduler does not own is kept for `note_outside_call/2`.
+note_send(St = #st{outside_call = undefined}, {'$gen_call', _From, Req} = Msg, To) ->
+    case outside(St, To) of
+        true -> St#st{last_send = {Msg, To}, outside_call = {To, Req}};
+        false -> St#st{last_send = {Msg, To}}
+    end;
+note_send(St, Msg, To) ->
+    St#st{last_send = {Msg, To}}.
+
+%% Whether a destination is a live process that the scheduler does not own. A
+%% registered name is resolved as the send resolved it. A dead process answers
+%% nothing, so a call to it does not wait on the real clock. The scheduler
+%% itself is excluded: a stepped process calls it through the API of this
+%% module.
+outside(#st{ids = Ids}, To) when is_pid(To) ->
+    not maps:is_key(To, Ids) andalso To =/= self() andalso is_process_alive(To);
+outside(St, To) when is_atom(To) ->
+    case whereis(To) of
+        undefined -> false;
+        Pid -> outside(St, Pid)
+    end;
+outside(_St, _To) ->
+    false.
+
+%% Counts a step in which the process made a `gen_server` call to a process
+%% that the scheduler does not own, such as `file_server_2`. `gen_server:call`
+%% and `gen_statem:call` send `{'$gen_call', From, Request}`.
+%%
+%% The answer of such a process comes at a time that the real clock decides:
+%% before the block of the caller in some runs and after it in other runs. The
+%% steps that follow then differ. `ran_on` reports only the runs in which the
+%% answer comes inside a short window. This count does not depend on the time
+%% of the answer, because the call is made in every run of the code path.
+%%
+%% The warning is logged once for each pair of destination and request tag. The
+%% destination is a registered name where the process has one. A pid is not
+%% part of the key, so a system that calls many unregistered processes logs 1
+%% warning for each request tag.
+note_outside_call(St = #st{outside_call = undefined}, _Pid) ->
+    St;
+note_outside_call(
+    St = #st{outside_call = {To, Req}, outside_calls = N, outside_logged = Logged}, Pid
+) ->
+    Key = {dest_key(To), req_tag(Req)},
+    St1 = St#st{outside_calls = N + 1, outside_call = undefined},
+    case maps:is_key(Key, Logged) of
+        true ->
+            St1;
+        false ->
+            logger:warning(
+                "eta_sched: ~p called ~s, which the scheduler does not own, with ~0tP. "
+                "The answer comes at a time that the real clock decides, so the steps "
+                "after the call depend on the real clock and a seed does not reproduce "
+                "the run. Point the call at a function that works in the calling "
+                "process, or return the called process from processes/1 of the harness. "
+                "See stats/1's `outside_calls`.",
+                [Pid, dest_string(To), Req, 8]
+            ),
+            St1#st{outside_logged = Logged#{Key => true}}
+    end.
+
+dest_key(To) when is_pid(To) ->
+    case erlang:process_info(To, registered_name) of
+        {registered_name, Name} -> Name;
+        _ -> unregistered
+    end;
+dest_key(To) ->
+    To.
+
+req_tag(Req) when is_tuple(Req), tuple_size(Req) > 0 -> element(1, Req);
+req_tag(Req) when is_atom(Req) -> Req;
+req_tag(_Req) -> other.
 
 %% Moves a process that ended its step in `yield/0` into `yielded`. The process
 %% wrote the mark itself, before it blocked.
@@ -3229,7 +3329,7 @@ await_event(St, Pid, Want, Budget, Patience) when Budget > 0, Patience > 0 ->
             await_event(handle_trace(St, T), Pid, Want, Budget - 1, Patience);
         {trace, Pid, send, Msg, To} = T ->
             await_event(
-                handle_trace(St#st{last_send = {Msg, To}}, T), Pid, Want, Budget - 1, Patience
+                handle_trace(note_send(St, Msg, To), T), Pid, Want, Budget - 1, Patience
             );
         {trace, _, _, _, _} = T ->
             await_event(handle_trace(St, T), Pid, Want, Budget - 1, Patience)

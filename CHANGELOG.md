@@ -14,6 +14,13 @@
   function behind the attribute. `eta_sched:preempted/1` tells a harness whether
   a process waits at a preemption point. The `sched` statistics have the new
   counters `preempt_points` and `preemptions`.
+- `eta_sched` counts each step in which the stepped process makes a
+  `gen_server` call to a live process that the scheduler does not own, in the
+  new statistic `outside_calls`. The answer of such a process arrives at a
+  time that the real clock decides. `eta_run:audit/1` reports a run with a
+  count above 0, and a warning names the destination and the request. The
+  count does not depend on the time of the answer, so every run of the code
+  path reports it.
 - The 2 limits of a step are options: `step_timeout` (default 1000 ms) and
   `max_step_events` (default 100000), for `eta_sched:new/1` and
   `eta_run:run/2`. Each one also takes `infinity`. Both were constants. A

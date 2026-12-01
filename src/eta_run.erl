@@ -378,6 +378,8 @@ ok = eta_run:audit(eta_run:run(Mod, Opts)).
   `receive`.
 - `sched.ran_on` counts the steps that ended as a block, after which the
   process ran on because a process outside the schedule answered it.
+- `sched.outside_calls` counts the steps in which the stepped process made a
+  `gen_server` call to a live process that the scheduler does not own.
 - `sched.pid_reuse` counts the processes whose pid compares below the pid of a
   process that was created earlier in the run. A count above 0 means that the
   VM has created about as many processes as its process limit and reuses pid
@@ -697,6 +699,7 @@ for each check that failed:
 | `adopted_late` | `sched.adopted_late` | 0 | Processes ran before the scheduler owned them. | Spawn through `eta_run:spawn_op/1` and `eta_sched:spawn/1`. |
 | `timeouts` | `sched.timeouts` | 0 | Steps ended before the process reached a `receive`. The scheduler suspended the process at an arbitrary point. | See `eta_sched`. |
 | `ran_on` | `sched.ran_on` | 0 | Steps ended as a block, and the process then ran on, because a process outside the schedule answered it. The scheduler suspended the process at an arbitrary point. | The warning of the scheduler names the receiver of the last message. Replace the call with a function that works in the calling process. |
+| `outside_calls` | `sched.outside_calls` | 0 | A process made a `gen_server` call to a process that the scheduler does not own. The real clock decided when the answer arrived. | The warning of the scheduler names the destination and the request. Replace the call with a function that works in the calling process, or return the called process from `processes/1`. |
 | `stray_timers` | `stray_timers` | 0 | A process that the scheduler does not own, or a dead process, held a timer. | See `run/2`. |
 | `net_unmanaged` | `net.unmanaged` | 0 | A process other than the stepped process sent a message, so the wall clock decided the time of the send. | See `eta_net`. |
 | `rand_unmanaged` | `rand.unmanaged` | 0 | A process other than the stepped process drew from `rand`, so the wall clock decided the time of the draw. | See `eta_rand`. |
@@ -719,6 +722,9 @@ audit(Result = #{modules_loaded := Modules, sched := Sched}) ->
         %% A step that ended as a block, after which a process outside the
         %% schedule woke the process. See `eta_sched:stats/1`.
         {ran_on, maps:get(ran_on, Sched, 0), 0},
+        %% A step with a `gen_server` call to a process that the scheduler does
+        %% not own. See `eta_sched:stats/1`.
+        {outside_calls, maps:get(outside_calls, Sched, 0), 0},
         %% The half of the cold-code problem `modules_loaded` cannot see: a load
         %% that had not finished when the run did. See `eta_sched:stats/1`.
         {cold_code, maps:get(cold_code, Sched, []), []},
