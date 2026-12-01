@@ -170,12 +170,25 @@ The transform handles `logger`. See the next section.
 
 **What eta does for a call that it does not rewrite.** The calling process
 blocks in a `receive` for the answer, so its step ends. The service process is
-outside the schedule and answers at a time that the real clock decides. There
-are 2 cases:
+outside the schedule and answers at a time that the real clock decides.
+
+The scheduler counts the call itself. Each step in which the stepped process
+sends a `'$gen_call'` to a live process that the scheduler does not own adds 1
+to `sched.outside_calls`, and `audit/1` reports the run. `gen_server:call` and
+`gen_statem:call` send this message. The count does not depend on the time of
+the answer, so every run of the code path reports it. The scheduler logs a
+warning once for each pair of destination and request, with the registered
+name of the destination. A destination such as `file_server_2` identifies the
+call to replace. When the destination is a process of the system or of a
+library, return it from `processes/1` of the harness, so that the scheduler
+owns it.
+
+After the call there are 2 cases:
 
 1. The answer arrives after the scheduler has suspended the calling process.
    The message queue of the process grows, so the process is runnable at the
-   next choice. No statistic reports this case.
+   next choice. `sched.ran_on` does not report this case. `sched.outside_calls`
+   does.
 2. The answer arrives while the scheduler confirms the block. The process
    runs on, and the scheduler suspends it outside a `receive`. The scheduler
    finds this case in the trace events of the process: an `in` or `out` event
@@ -198,13 +211,24 @@ which the process was not stepped again:
 | Before the check | 57 | 312 |
 | With the check | 0 | 0 |
 
+Measured with the same test: a process calls `file:read_file_info/1` and
+blocks. `sched.outside_calls` is 1 in each of 200 trials, with 1 scheduler and
+with 4 schedulers.
+
 **Limitations.**
 
-- The check reports case 2 only. A run with case 1 has a `ran_on` of 0 and
+- `ran_on` reports case 2 only. A run with case 1 has a `ran_on` of 0 and
   still depends on the real clock.
-- A process that runs on and blocks again in the same function is not found.
-  An example is a process that makes 2 consecutive calls to the same service
-  process.
+- `ran_on` does not find a process that runs on and blocks again in the same
+  function. An example is a process that makes 2 consecutive calls to the same
+  service process.
+- `outside_calls` counts a `'$gen_call'` only. A wait on a process outside the
+  schedule by another protocol is not counted. Examples are an I/O request to
+  the `user` process and a request to `code_server`.
+- `outside_calls` counts steps and names the first such call of a step. A
+  step with calls to 2 destinations logs the first one.
+- A call that `eta_net` delays is sent by a timer and not by the stepped
+  process, and is not counted.
 - The check does not make the run reproducible. The correction is to replace
   the call. `eta_transform` replaces the calls of `file` and `filelib` that
   its documentation lists.

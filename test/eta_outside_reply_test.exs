@@ -72,6 +72,42 @@ defmodule EtaOutsideReplyTest do
     end
   end
 
+  for schedulers <- [1, 4] do
+    test "a call to a process outside the schedule is counted in every run, #{schedulers} schedulers" do
+      # The count does not depend on the time of the answer, so each of the
+      # 200 trials counts exactly 1.
+      in_peer(unquote(schedulers), fn peer ->
+        assert :peer.call(peer, @sut, :outside_calls, [200], 300_000) == List.duplicate(1, 200)
+      end)
+    end
+  end
+
+  test "outside_calls counts a gen_server call to a live process outside the schedule only" do
+    in_peer(1, fn peer ->
+      assert :peer.call(peer, @sut, :outside_call_cases, [], 60_000) == [
+               # file_server_2, and the caller blocks afterwards
+               service: 1,
+               # file_server_2, and the caller exits in the same step or a later one
+               exits: 1,
+               # a server that the scheduler owns
+               owned: 0,
+               # a process that has exited
+               dead: 0,
+               # a cast is not a call
+               cast: 0,
+               # a server outside the schedule, called from a module without the transform
+               unowned: 1,
+               # the same server, called from a module with the transform
+               transformed: 1
+             ]
+    end)
+  end
+
+  test "audit/1 reports outside_calls above 0" do
+    result = %{modules_loaded: [], sched: %{ran_on: 0, outside_calls: 2}}
+    assert :eta_run.audit(result) == {:suspect, [outside_calls: 2]}
+  end
+
   test "audit/1 reports a ran_on above 0" do
     result = %{
       modules_loaded: [],
