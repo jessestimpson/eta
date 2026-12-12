@@ -196,6 +196,21 @@ defmodule EtaPreemptTest do
       assert count(~c"-eta_preempt([{ets, insert, 3}]). ", {:eta_sched, :preempt}) == 0
     end
 
+    test "wraps a call with a variable in the place of the function" do
+      body = ~c"g(T, Step) -> ets:Step(T, k), atomics:Step(T, 1, 2), lists:Step(T)."
+
+      count = fn attribute ->
+        :eta_preempt_forms.count(@head ++ attribute ++ body, {:eta_sched, :preempt})
+      end
+
+      assert count.(~c"") == 0
+      assert count.(~c"-eta_preempt([ets]). ") == 1
+      assert count.(~c"-eta_preempt([ets, atomics]). ") == 2
+      # The function can be `insert/2`, and cannot be `insert/3`.
+      assert count.(~c"-eta_preempt([{ets, insert, 2}]). ") == 1
+      assert count.(~c"-eta_preempt([{ets, insert, 3}]). ") == 0
+    end
+
     test "wraps nothing without the attribute" do
       assert count(~c"", {:eta_sched, :preempt}) == 0
     end

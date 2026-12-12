@@ -126,6 +126,13 @@ The value is a list. Each element is a module, or `{Module, Function, Arity}`:
 | `ets` | Every qualified call of a function of `ets` in this module. |
 | `{ets, insert, 2}` | Every qualified call of `ets:insert/2` in this module. |
 
+A qualified call can have a variable in the place of the function, for example
+`ets:Step(T, Key)`. The pass cannot know the function of such a call:
+
+- With the element `ets`, the call is a preemption point.
+- With the element `{ets, insert, 2}`, the call is a preemption point if it has
+  2 arguments, because the function can be `insert`.
+
 The pass turns `ets:insert(T, Row)` into
 `begin eta_sched:preempt(), ets:insert(T, Row) end`. The pass runs first, so the
 other passes still rewrite the call. `eta_sched:preempt/0` yields with the
@@ -136,7 +143,9 @@ sets the option.
 - The attribute names the calls in the module that declares it. A call in
   another module, or in OTP, is not a preemption point.
 - `fun ets:insert/2` and `apply(ets, insert, Args)` are not calls of the form
-  `ets:insert(...)`, and the pass does not change them.
+  `ets:insert(...)`, and the pass does not change them. The pass also does not
+  change a call with a variable in the place of the module, such as
+  `Mod:insert(T, Row)`.
 - A module without the transform ignores the attribute.
 - Any other value of the attribute is a compile error.
 
@@ -803,12 +812,23 @@ preempt_walk({call, Anno, {remote, _, {atom, _, Mod}, {atom, _, Fun}} = Callee, 
     Args = preempt_walk(Args0, Points),
     Call = {call, Anno, Callee, Args},
     case lists:member(Mod, Points) orelse lists:member({Mod, Fun, length(Args)}, Points) of
-        true ->
-            Preempt =
-                {call, Anno, {remote, Anno, {atom, Anno, eta_sched}, {atom, Anno, preempt}}, []},
-            {block, Anno, [Preempt, Call]};
-        false ->
-            Call
+        true -> preempt_before(Call);
+        false -> Call
+    end;
+%% A call with an expression in the place of the function, such as
+%% `ets:Step(T, Key)`. The function is not known here, so the call is a
+%% preemption point if any function of the module with this arity can be one.
+preempt_walk({call, Anno, {remote, RemoteAnno, ModExpr, FunExpr0}, Args0}, Points) when
+    element(1, ModExpr) =:= atom
+->
+    {atom, _, Mod} = ModExpr,
+    FunExpr = preempt_walk(FunExpr0, Points),
+    Args = preempt_walk(Args0, Points),
+    Call = {call, Anno, {remote, RemoteAnno, ModExpr, FunExpr}, Args},
+    Arity = length(Args),
+    case lists:member(Mod, Points) orelse lists:keymember(Arity, 3, mfa_points(Mod, Points)) of
+        true -> preempt_before(Call);
+        false -> Call
     end;
 preempt_walk(Node, Points) when is_tuple(Node) ->
     list_to_tuple(preempt_walk(tuple_to_list(Node), Points));
@@ -816,6 +836,13 @@ preempt_walk(Nodes, Points) when is_list(Nodes) ->
     [preempt_walk(Node, Points) || Node <- Nodes];
 preempt_walk(Node, _Points) ->
     Node.
+
+mfa_points(Mod, Points) ->
+    [Point || {PointMod, _Fun, _Arity} = Point <- Points, PointMod =:= Mod].
+
+preempt_before({call, Anno, _Callee, _Args} = Call) ->
+    Preempt = {call, Anno, {remote, Anno, {atom, Anno, eta_sched}, {atom, Anno, preempt}}, []},
+    {block, Anno, [Preempt, Call]}.
 
 %% Routes the return value of every `gen_server` callback that can carry a
 %% time-out through `eta_sched:timeout_return/1`, which yields on a time-out of

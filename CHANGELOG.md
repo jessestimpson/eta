@@ -13,7 +13,10 @@
   is 0.0, which is the behaviour of before. `eta_sched:preempt/0` is the
   function behind the attribute. `eta_sched:preempted/1` tells a harness whether
   a process waits at a preemption point. The `sched` statistics have the new
-  counters `preempt_points` and `preemptions`.
+  counters `preempt_points` and `preemptions`. A call with a variable in the
+  place of the function, such as `ets:Step(T, Key)`, is a preemption point if
+  the attribute names the module, or names a function of the module with the
+  arity of the call.
 - `eta_sched` counts each step in which the stepped process makes a
   `gen_server` call to a live process that the scheduler does not own, in the
   new statistic `outside_calls`. The answer of such a process arrives at a
