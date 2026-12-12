@@ -851,6 +851,7 @@ deliver(Ref, Dest, Msg, Kind, false) ->
         end,
     %% A registered name that no longer exists is not an error here, the same way
     %% a real timer firing at a dead process is not.
+    _ = eta_log:fired(#{ref => Ref, to => Dest, msg => Payload}),
     try
         Dest ! Payload
     catch

@@ -55,6 +55,7 @@ defmodule Eta.MixProject do
         "src",
         "lib",
         "include",
+        "priv/eta_explore.html",
         "assets",
         "mix.exs",
         "rebar.config",

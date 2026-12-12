@@ -22,7 +22,7 @@ the clock. `eta_run` records a trace that replays the run exactly.
 
 ## Callbacks
 
-Six callbacks are required and four are optional.
+Six callbacks are required and six are optional.
 
 | Callback | Required | Purpose |
 |---|---|---|
@@ -36,6 +36,8 @@ Six callbacks are required and four are optional.
 | `settle_done/1` | no | Ends the settle phase before `settle_steps` is spent. |
 | `labels/1` | no | Names processes for `eta_log`. |
 | `shrink_op/1` | no | Returns smaller operations for `eta_shrink`. |
+| `describe/1` | no | Describes the workload of a run for `eta_explore`. |
+| `describe_op/1` | no | Describes one operation for `eta_explore`. |
 
 ## Requirements
 
@@ -250,6 +252,43 @@ shrink_op({put, Key, Size}) ->
         [{put, Key, S} || S <- [1, Size div 2, Size - 1], S >= 1, S < Size].
 ```
 
+## `describe(Config)`
+
+`describe/1` is optional. `eta_explore` calls it once for a page, with the
+`config` option of the run. It returns a map with these keys:
+
+| Key | Required | Value |
+|---|---|---|
+| `title` | yes | A short name of the workload, such as `<<"Happy path">>`. |
+| `text` | yes | A few sentences that say what the run does and what the harness checks. |
+| `facts` | no | A map from a name to a value, such as `#{servers => 3}`. The page shows each pair in a table. |
+
+Each value is text: a binary, a string, or a term that the page prints with
+`~p`. Without the callback, the page has no description of the workload.
+
+```erlang
+describe(#{servers := N}) ->
+    #{title => <<"Bank">>, text => <<"Clients transfer money between accounts.">>, facts => #{servers => N}}.
+```
+
+## `describe_op(Op)`
+
+`describe_op/1` is optional. It returns one sentence that says what the
+operation tells the system to do, as a binary or a string. The page shows the
+sentence in the list of operations and on the row of the operation. The detail
+of the row still shows the term of the operation.
+
+The callback receives the operation only, not the state of the harness. The
+sentence can therefore name only what the term of the operation holds.
+
+```erlang
+describe_op({transfer, From, To, Amount}) ->
+    io_lib:format("A client moves ~b from account ~b to account ~b.", [Amount, From, To]).
+```
+
+A callback that raises, or that returns a value of another type, gives no
+description. `eta_explore` does not stop.
+
 *This documentation is LLM-generated. See the AI disclosure in `README.md`.*
 """.
 -endif.
@@ -275,5 +314,8 @@ shrink_op({put, Key, Size}) ->
 -callback check_final(settled(), state()) -> ok | {violation, violation()}.
 -callback settle_done(state()) -> boolean().
 -callback shrink_op(op()) -> [op()].
+-callback describe(Config :: map()) ->
+    #{title := unicode:chardata(), text := unicode:chardata(), facts => map()}.
+-callback describe_op(op()) -> unicode:chardata().
 
--optional_callbacks([labels/1, check_final/2, settle_done/1, shrink_op/1]).
+-optional_callbacks([labels/1, check_final/2, settle_done/1, shrink_op/1, describe/1, describe_op/1]).

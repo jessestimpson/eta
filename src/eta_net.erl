@@ -4072,6 +4072,7 @@ route_managed(From, Dest, Msg, Tag) ->
         drop ->
             bump(dropped),
             _ = eta_log:log({net, dropped, Dest, Tag}),
+            _ = log_message(From, Dest, Msg, Tag, dropped),
             Msg;
         {send, Delay} ->
             schedule(From, Dest, Msg, Tag, Delay)
@@ -4202,9 +4203,16 @@ schedule(From, Dest, Msg, Tag, Delay) ->
     %% to a caller that was killed is such a message. `eta_time:forget/1`
     %% removes the timers of a process that exits after the message was sent.
     case ets:member(?DEAD, Dest) of
-        true -> Msg;
-        false -> schedule_live(From, Dest, Msg, Tag, Delay)
+        true ->
+            _ = log_message(From, Dest, Msg, Tag, dead),
+            Msg;
+        false ->
+            schedule_live(From, Dest, Msg, Tag, Delay)
     end.
+
+%% Records the message for `eta_explore`, if the log records messages.
+log_message(From, Dest, Msg, Tag, Fate) ->
+    eta_log:message(#{from => From, to => Dest, tag => Tag, msg => Msg, fate => Fate}).
 
 schedule_live(From, Dest, Msg, Tag, Delay) ->
     Now = now_ms(),
@@ -4213,9 +4221,11 @@ schedule_live(From, Dest, Msg, Tag, Delay) ->
     Last = max(Last0, link_last(Link, Now)),
     case max(Now + Delay, Last + 1) of
         At when At =< Now ->
+            _ = log_message(From, Dest, Msg, Tag, delivered),
             deliver(Dest, Msg);
         At ->
             Ref = eta_time:send_after(At - Now, Dest, Msg),
+            _ = log_message(From, Dest, Msg, Tag, {delayed, At - Now, Ref}),
             true = ets:insert(?CHAN, {{chan, From, Dest}, At, [{At, Ref} | Pending]}),
             ok = put_link_last(Link, At),
             bump(delayed),

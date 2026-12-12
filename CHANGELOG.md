@@ -30,6 +30,24 @@
   system in which a process computes for longer than 1 second between 2
   `receive` expressions, such as an interpreter that runs a guest program,
   had a step time-out in each run.
+- `eta_explore` writes one run as an HTML page. The page shows each process as
+  a column and each event as a row: steps, operations, clock advances,
+  messages, timers and log events. A message is an arrow, and a delayed message
+  is a sloped arrow to the row of its arrival. `eta_explore:record/3` replays a
+  trace and returns a recording, and `eta_explore:write/2` writes the page. The
+  page lists the operations of the run. For a process that publishes its state
+  with `eta_observe`, the page shows the state after each row, and lists every
+  change of a key. `eta_explore:focus/2` names the processes whose columns the
+  page shows first. The page shows no source code. With the new value
+  `messages` of the run option `log`, `eta_log` records each message that
+  `eta_net` routes, each timer that fires and each change of a published
+  state. The new run option `log_view` takes a function that reduces a
+  published state to the term that the log records. The new optional
+  callbacks `c:eta_harness:describe/1` and `c:eta_harness:describe_op/1`
+  describe the workload and each operation in words on the page. The page prints a
+  tuple that matches a record definition as that record, with the field names.
+  A message that is a record with one field that holds another record has a
+  label that names both records, such as `envelope: vote`.
 - `eta_run:sweep/3` runs a list of seeds, stops at the first run that does not
   pass, and shrinks the trace of a violation. With the option `audit`, a run
   that passes its invariants and fails `eta_run:audit/1` does not pass.

@@ -28,6 +28,9 @@ This all happens at test time; the code that gets deployed to prod is untouched.
 - **Explains failures.** A trace says which process ran, not what it did.
   `eta_log` records both on one timeline, with your processes named, so a
   counterexample reads as a story instead of a column of integers.
+- **Shows a run as a page.** `eta_explore` replays a trace and writes one HTML
+  file. The file shows each process as a column, and each step, message and
+  timer as a row.
 - **Reads frozen state.** `eta_observe` gets a suspended process's state out
   without asking it anything, which is the only way an invariant can inspect a
   system the scheduler has stopped.

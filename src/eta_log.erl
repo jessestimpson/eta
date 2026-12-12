@@ -113,12 +113,22 @@ would be a different failure from the one you set out to investigate.
     label/1,
     self_labels/0,
     log/1,
+    messages/0,
+    message/1,
+    fired/1,
+    view/1,
+    state/2,
     seq/0,
     events/0,
     register_labels/1,
+    register_procs/1,
+    procs/0,
+    hints/0,
+    labels/0,
     profile/0,
     analyze/0,
-    analyze/1
+    analyze/1,
+    format/1
 ]).
 
 -export_type([event/0, entry/0]).
@@ -170,15 +180,17 @@ Starting either way discards whatever was collected before, the same way
 `eta_time:start/0` resets a running clock.
 """.
 -endif.
--spec trace(start | stamps | stop) -> ok.
+-spec trace(start | messages | stamps | stop) -> ok.
 trace(start) ->
-    fresh(true);
+    fresh(true, false);
+trace(messages) ->
+    fresh(true, true);
 trace(stamps) ->
-    fresh(false);
+    fresh(false, false);
 trace(stop) ->
     stop().
 
-fresh(Record) ->
+fresh(Record, Messages) ->
     %% See `eta_time`'s `claim/3`: the table is the lock, and taking it from a
     %% live owner would silently discard a run in progress.
     case ets:info(?TAB, owner) of
@@ -197,7 +209,7 @@ fresh(Record) ->
     end,
     stop(),
     ?TAB = ets:new(?TAB, [named_table, public, ordered_set]),
-    true = ets:insert(?TAB, [{'$seq', 0}, {'$record', Record}]),
+    true = ets:insert(?TAB, [{'$seq', 0}, {'$record', Record}, {'$messages', Messages}]),
     ok.
 
 -if(?DOCATTRS).
@@ -331,6 +343,133 @@ log(What) ->
     end.
 
 -if(?DOCATTRS).
+-doc """
+Whether the log records each message and each timer. `trace(messages)` turns the
+recording on, and the option `log => messages` of `eta_run` calls it.
+
+The recording is off by default, because it stores every message of a run.
+""".
+-endif.
+-spec messages() -> boolean().
+messages() ->
+    try
+        ets:lookup_element(?TAB, '$messages', 2)
+    catch
+        error:badarg -> false
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Records a message that a process sent through `eta_net`, as the event
+`{message, Info}`. `eta_net` calls this function. It records nothing unless
+`messages/0` is `true`.
+
+`Info` has these keys:
+
+| Key | Value |
+|---|---|
+| `from` | The pid of the sender. |
+| `to` | The destination, as the sender gave it. |
+| `tag` | The tag of the message. See `eta_net`. |
+| `msg` | The message. |
+| `fate` | `delivered`, `{delayed, Ms, TimerRef}`, `dropped` or `dead`. |
+
+A delayed message arrives when its timer fires. See `fired/1`.
+""".
+-endif.
+-spec message(map()) -> non_neg_integer().
+message(Info) ->
+    case messages() of
+        true -> log({message, Info});
+        false -> 0
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Records a timer that fired, as the event `{fired, Info}`. `eta_time` calls this
+function. It records nothing unless `messages/0` is `true`.
+
+`Info` has the keys `ref`, `to` and `msg`. The timer of a delayed message has
+the `ref` of the `fate` of that message. Any other timer is a timer of the
+system, such as a timeout.
+""".
+-endif.
+-spec fired(map()) -> non_neg_integer().
+fired(Info = #{to := To}) ->
+    case messages() of
+        true -> log({fired, Info#{to := resolve(To)}});
+        false -> 0
+    end.
+
+%% A registered name is recorded as the pid that has the name now, because the
+%% name can belong to another process, or to no process, after the run.
+resolve(Name) when is_atom(Name) ->
+    case whereis(Name) of
+        undefined -> Name;
+        Pid -> Pid
+    end;
+resolve(Dest) ->
+    Dest.
+
+-if(?DOCATTRS).
+-doc """
+Sets the function that `state/2` applies to a published state. `undefined`
+means no function. `eta_run` calls this function with its option `log_view`.
+""".
+-endif.
+-spec view(undefined | fun((term()) -> term())) -> ok.
+view(View) ->
+    case running() of
+        true -> true = ets:insert(?TAB, {'$view', View});
+        false -> true
+    end,
+    ok.
+
+-if(?DOCATTRS).
+-doc """
+Records the state that the process `Pid`, with the id `Id`, published with
+`eta_observe`, as the event `{state, Id, State}`. `eta_run` calls this function
+after each step. It records nothing unless `messages/0` is `true`.
+
+The function records nothing if the process has published no state, or if the
+state equals the state that the function recorded last for `Id`. With a
+function set by `view/1`, `State` is the result of that function, and the
+comparison is made on that result. If the function raises, `State` is
+`{view_failed, Reason}`.
+""".
+-endif.
+-spec state(term(), pid()) -> ok.
+state(Id, Pid) ->
+    case messages() andalso eta_observe:read(Pid) of
+        false ->
+            ok;
+        undefined ->
+            ok;
+        Observed ->
+            State = viewed(Observed),
+            case ets:lookup(?TAB, {'$state', Id}) of
+                [{_, State}] ->
+                    ok;
+                _ ->
+                    true = ets:insert(?TAB, {{'$state', Id}, State}),
+                    _ = log({state, Id, State}),
+                    ok
+            end
+    end.
+
+viewed(Observed) ->
+    case ets:lookup(?TAB, '$view') of
+        [{_, View}] when is_function(View, 1) ->
+            try
+                View(Observed)
+            catch
+                _:Reason -> {view_failed, Reason}
+            end;
+        _ ->
+            Observed
+    end.
+
+-if(?DOCATTRS).
 -doc "The sequence number of the last event recorded, or 0.".
 -endif.
 -spec seq() -> non_neg_integer().
@@ -374,6 +513,69 @@ register_labels(Map) ->
         true ->
             true = ets:insert(?TAB, {'$labels', Map}),
             ok
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Records the map from id to pid of the run. `eta_run` calls this function at
+teardown. A `{message, Info}` event names pids, and a `{step, Id}` entry names
+an id. `eta_explore` uses the map to relate the two.
+""".
+-endif.
+-spec register_procs(#{term() => pid()}) -> ok.
+register_procs(Map) ->
+    case running() of
+        false ->
+            ok;
+        true ->
+            true = ets:insert(?TAB, [{'$procs', Map}, {'$hints', maps:map(fun hint/2, Map)}]),
+            ok
+    end.
+
+%% What a live process is, for a process that has no label: the registered name,
+%% or else the initial call.
+hint(_Id, Pid) ->
+    case erlang:process_info(Pid, registered_name) of
+        {registered_name, Name} when is_atom(Name) -> Name;
+        [] -> proc_lib:translate_initial_call(Pid);
+        undefined -> undefined
+    end.
+
+-if(?DOCATTRS).
+-doc """
+A map from id to a description of each process that was alive at teardown and
+is in the map of `register_procs/1`. The description is the registered name of
+the process. For a process without a registered name, the description is the
+initial call, as `{Module, Function, Arity}`. For a process that had exited, the
+description is `undefined`.
+""".
+-endif.
+-spec hints() -> #{term() => atom() | mfa()}.
+hints() ->
+    try ets:lookup(?TAB, '$hints') of
+        [{'$hints', Map}] -> Map;
+        [] -> #{}
+    catch
+        error:badarg -> #{}
+    end.
+
+-if(?DOCATTRS).
+-doc "The map that `register_labels/1` stored, with each label as a binary.".
+-endif.
+-spec labels() -> #{term() => binary()}.
+labels() ->
+    maps:map(fun(_Id, Label) -> format(Label) end, stored_labels()).
+
+-if(?DOCATTRS).
+-doc "The map that `register_procs/1` stored, or an empty map.".
+-endif.
+-spec procs() -> #{term() => pid()}.
+procs() ->
+    try ets:lookup(?TAB, '$procs') of
+        [{'$procs', Map}] -> Map;
+        [] -> #{}
+    catch
+        error:badarg -> #{}
     end.
 
 %% ---------------------------------------------------------------------------

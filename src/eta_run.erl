@@ -306,7 +306,15 @@ Every option has a default.
 - `log` (default `true`): whether `eta_log` collects a record of the run. With
   `false`, `eta_log` collects no events, but `eta_log:log/1` still returns
   sequence numbers. A harness that stamps its operations with these numbers
-  works with either value. See `eta_log`.
+  works with either value. With `messages`, `eta_log` also records each message
+  that `eta_net` routes and each timer that fires, and the state that a process
+  published with `eta_observe`, after each step in which the state changed.
+  `eta_explore` needs this record. See `eta_log`.
+- `log_view` (default: none): a function of 1 argument for a run with
+  `log => messages`. The log records the result of the function on the
+  published state, in the place of the state. Use it to record a small term for
+  a large state. If the result is a map, `eta_explore` shows each key of the map
+  as one row of its state table.
 - `net` (default `false`): whether the run has a simulated network. `true`
   starts a network without faults. `#{policy => ...}` starts a network that
   injects loss and delay. See `eta_net`. The driver starts the network before
@@ -895,6 +903,7 @@ drive(Mod, Opts, Source) ->
     %% the record too. The driver names itself once, here, and every entry it
     %% writes from now on is tagged as the framework's rather than the system's.
     ok = start_log(maps:get(log, Opts, true)),
+    ok = eta_log:view(maps:get(log_view, Opts, undefined)),
     ok = eta_log:label('$eta'),
     %% Before the system, always — see the module doc.
     %% The wall clock the system reads is pinned to the seed as well. Left
@@ -1078,7 +1087,8 @@ preload_app(App) ->
 %% Either way the previous run's log is discarded, so `analyze/0` cannot quietly
 %% show you an older story.
 start_log(false) -> eta_log:trace(stamps);
-start_log(true) -> eta_log:trace(start).
+start_log(true) -> eta_log:trace(start);
+start_log(messages) -> eta_log:trace(messages).
 
 %% The generated run. One action per iteration, invariants after each.
 loop(R = #r{budget = 0}) ->
@@ -1229,7 +1239,21 @@ do_step(R = #r{sched = Sched, trace = Trace, steps = Steps}, Id) ->
     %% `step_adopting/2` rather than a step and a separate question about what it
     %% created: one round trip, for the reason that function documents.
     {_Outcome, Created, _} = eta_sched:step_adopting(Sched, Id),
+    ok = log_state(Sched, Id),
     spend(R#r{trace = [entry(step, Id, Created) | Trace], steps = Steps + 1}).
+
+%% Records the state that the stepped process published, for `eta_explore`. The
+%% call to the scheduler is made only in a run that records messages.
+log_state(Sched, Id) ->
+    case eta_log:messages() of
+        false ->
+            ok;
+        true ->
+            case maps:find(Id, eta_sched:procs(Sched)) of
+                {ok, Pid} -> eta_log:state(Id, Pid);
+                error -> ok
+            end
+    end.
 
 do_op(R) ->
     #r{mod = Mod, sut = Sut, rand = Rand} = R,
@@ -1525,6 +1549,7 @@ finish(Outcome, R) ->
     %% supply it — with its own state in hand. Doing it here keeps every callback
     %% off the hot path.
     ok = eta_log:register_labels(collect_labels(Mod, Sut, Sched)),
+    ok = eta_log:register_procs(eta_sched:procs(Sched)),
     %% Everything logged after this ran on the *real* scheduler, because
     %% `release/1` resumes every suspended process. It is real, it is
     %% nondeterministic, and it is not part of the run. `eta_log` hides it by
