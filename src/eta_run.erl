@@ -1776,9 +1776,11 @@ harness_labels(Mod, Sut) ->
         false ->
             #{};
         true ->
-            case catch Mod:labels(Sut) of
+            try Mod:labels(Sut) of
                 Map when is_map(Map) -> Map;
                 _ -> #{}
+            catch
+                _:_ -> #{}
             end
     end.
 
@@ -1792,12 +1794,25 @@ harness_labels(Mod, Sut) ->
 %% rule that `check/1` may not talk to it holds for this one too.
 safe_check_final(Mod, Settled, Sut, Timeout) ->
     {Pid, MRef} =
-        spawn_monitor(fun() -> exit({checked, catch Mod:check_final(Settled, Sut)}) end),
+        spawn_monitor(fun() ->
+            exit({checked, caught(fun() -> Mod:check_final(Settled, Sut) end)})
+        end),
     collect_check(Pid, MRef, Timeout).
 
 safe_check(Mod, Sut, Timeout) ->
-    {Pid, MRef} = spawn_monitor(fun() -> exit({checked, catch Mod:check(Sut)}) end),
+    {Pid, MRef} = spawn_monitor(fun() -> exit({checked, caught(fun() -> Mod:check(Sut) end)}) end),
     collect_check(Pid, MRef, Timeout).
+
+%% The value of `Fun()`, or of `catch Fun()` for an exception: the thrown term,
+%% `{'EXIT', {Reason, Stack}}` for an error and `{'EXIT', Reason}` for an exit.
+caught(Fun) ->
+    try
+        Fun()
+    catch
+        throw:Term -> Term;
+        error:Reason:Stack -> {'EXIT', {Reason, Stack}};
+        exit:Reason -> {'EXIT', Reason}
+    end.
 
 collect_check(Pid, MRef, Timeout) ->
     receive
@@ -1866,7 +1881,12 @@ finish(Outcome, R) ->
     %% Release before terminate: the system has to be running again before it can
     %% be shut down, or terminate/1 waits on processes that cannot answer.
     ok = eta_sched:release(Sched),
-    catch Mod:terminate(Sut),
+    _ =
+        try
+            Mod:terminate(Sut)
+        catch
+            _:_ -> ok
+        end,
     #{
         outcome => Outcome,
         seed => R#r.seed,

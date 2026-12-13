@@ -228,7 +228,11 @@ terminate(Sut = #{coordinator := Coordinator, participants := Participants, tab 
     [exit(C, kill) || C <- maps:get(clients, Sut)],
     [stop(P) || {_Index, P} <- Participants],
     stop(Coordinator),
-    catch ets:delete(Tab),
+    try
+        ets:delete(Tab)
+    catch
+        _:_ -> ok
+    end,
     ok.
 
 %% ---------------------------------------------------------------------------
@@ -264,5 +268,9 @@ participant_indexes(Tab, TxId) ->
     lists:usort([Index || {{state, T, Index}, _} <- ets:tab2list(Tab), T =:= TxId]).
 
 stop(Pid) ->
-    catch gen_server:stop(Pid),
+    try
+        gen_server:stop(Pid)
+    catch
+        _:_ -> ok
+    end,
     ok.

@@ -29,7 +29,11 @@
 -define(WAIT_MS, 30000).
 
 init(_Seed, Config) ->
-    catch ets:delete(?TAB),
+    try
+        ets:delete(?TAB)
+    catch
+        _:_ -> ok
+    end,
     ets:new(?TAB, [public, ordered_set, named_table]),
     Victims = [spawn(fun idle/0) || _ <- lists:seq(1, maps:get(victims, Config, 1))],
     Killer = spawn(?MODULE, killer, [Victims]),

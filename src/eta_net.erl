@@ -626,7 +626,11 @@ cast(Dest, Msg) ->
         To when is_pid(To) ->
             %% Tagged by the payload rather than by OTP's `'$gen_cast'` envelope,
             %% which every cast carries and so would select all of them or none.
-            catch route(self(), To, {'$gen_cast', Msg}, tag(Msg)),
+            try
+                route(self(), To, {'$gen_cast', Msg}, tag(Msg))
+            catch
+                _:_ -> ok
+            end,
             ok;
         _ ->
             case nobody(Dest) of
@@ -647,7 +651,11 @@ element of `Event`, as in `cast/2`.
 send_event(Dest, Event) ->
     case running() andalso normalize(Dest) of
         To when is_pid(To) ->
-            catch route(self(), To, {'$gen_event', Event}, tag(Event)),
+            try
+                route(self(), To, {'$gen_event', Event}, tag(Event))
+            catch
+                _:_ -> ok
+            end,
             ok;
         _ ->
             case nobody(Dest) of
@@ -663,7 +671,11 @@ send_event(Dest, Event) ->
 send_all_state_event(Dest, Event) ->
     case running() andalso normalize(Dest) of
         To when is_pid(To) ->
-            catch route(self(), To, {'$gen_all_state_event', Event}, tag(Event)),
+            try
+                route(self(), To, {'$gen_all_state_event', Event}, tag(Event))
+            catch
+                _:_ -> ok
+            end,
             ok;
         _ ->
             case nobody(Dest) of
@@ -2717,7 +2729,7 @@ node_monitors_down(X, Y) ->
         fun({Pid, W}) ->
             Fired = [N || N <- W, N =:= Y],
             Left = [N || N <- W, N =/= Y],
-            _ = [(catch erlang:send(Pid, {nodedown, Y})) || _ <- Fired],
+            _ = [quiet_send(Pid, {nodedown, Y}) || _ <- Fired],
             _ = [bump(signalled) || _ <- Fired],
             case Left of
                 [] -> true = ets:delete(?PLACE, {nmon, Pid});
@@ -2767,7 +2779,7 @@ node_event(Node, Kind, Other, Reason) ->
                         skip ->
                             ok;
                         Msg ->
-                            _ = (catch erlang:send(Pid, Msg)),
+                            _ = quiet_send(Pid, Msg),
                             bump(signalled),
                             _ = eta_log:log({net, signal, Pid, Kind})
                     end
@@ -3253,7 +3265,7 @@ by_seq(Mons) ->
 %% swallow the announcement of the cut.
 fire({Ref, Watcher, _Target, Object, Tag, _Seq}, Reason) ->
     true = ets:delete(?MONS, Ref),
-    _ = (catch erlang:send(Watcher, {Tag, Ref, process, Object, Reason})),
+    _ = quiet_send(Watcher, {Tag, Ref, process, Object, Reason}),
     case Reason of
         noconnection -> bump(noconnection);
         _ -> ok
@@ -3594,7 +3606,7 @@ emit(Pids, Sig) ->
         fun(P) ->
             case is_pid(P) of
                 true ->
-                    _ = (catch erlang:send(P, Sig)),
+                    _ = quiet_send(P, Sig),
                     bump(signalled),
                     _ = eta_log:log({net, signal, P, tag(Sig)});
                 false ->
@@ -4318,3 +4330,12 @@ bump(Counter) ->
 tag(Msg) when is_tuple(Msg), tuple_size(Msg) > 0 -> element(1, Msg);
 tag(Msg) when is_atom(Msg) -> Msg;
 tag(_) -> unknown.
+
+%% Sends `Msg` to `Dest` and ignores an error, such as `badarg` for a name that
+%% is not registered.
+quiet_send(Dest, Msg) ->
+    try
+        erlang:send(Dest, Msg)
+    catch
+        _:_ -> ok
+    end.
