@@ -151,17 +151,15 @@ The two-phase commit example in `test/support` has a planted bug. Two pages of
 one transaction, one healthy and one with the bug, show how a violation differs
 from a healthy run.
 
-Start a shell at the root of this repository:
+Start a shell in the `test` profile at the root of this repository:
 
 ```bash
-rebar3 shell
+rebar3 as test shell
 ```
 
 Compile the example, then record and write both runs:
 
 ```erlang
-[{ok, _} = c("test/support/" ++ M, [{d, 'DST'}, {outdir, "_build"}])
- || M <- ["eta_2pc", "eta_2pc_coordinator", "eta_2pc_participant", "eta_2pc_lazy"]],
 Happy = #{seed => 1, max_ops => 1, net => true, config => #{plan => [yes, yes, yes]}, preload => [eta]},
 #{outcome := ok, trace := HappyTrace} = eta_run:run(eta_2pc, Happy),
 {ok, HappyRec} = eta_explore:record(eta_2pc, HappyTrace, Happy),
@@ -181,7 +179,6 @@ The options of the two runs:
 | `mode` | `correct` (the default): the coordinator waits for all votes. | `first_vote_wins`, the planted bug: the coordinator decides on the first vote that arrives. |
 | `seed` | 1 | 3. With this seed, a yes vote arrives before the no vote. |
 | `net => true` | Starts `eta_net` with no faults. The page shows only messages that pass through `eta_net`. | The same |
-| `{d, 'DST'}` | Turns on `eta_transform` and the `?ETA_LOG` macros in the example. | The same |
 
 Open both files in a browser and compare them:
 
