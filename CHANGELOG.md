@@ -44,7 +44,14 @@
   state. The new run option `log_view` takes a function that reduces a
   published state to the term that the log records. The new optional
   callbacks `c:eta_harness:describe/1` and `c:eta_harness:describe_op/1`
-  describe the workload and each operation in words on the page. The page prints a
+  describe the workload and each operation in words on the page. The state
+  table has one row for each key of a map and for each field of a record,
+  including a record that is the value of a key, such as `core.commit_index`.
+  The Fields menu hides fields, and the page hides a state row in which no
+  shown field changed. An Elixir struct prints as `%Name{field: value}` on the
+  page and in the `eta` shell functions. A message that is a struct has the name
+  of the struct as its label, and the state table has one row for each field of
+  a struct. The page prints a
   tuple that matches a record definition as that record, with the field names.
   A message that is a record with one field that holds another record has a
   label that names both records, such as `envelope: vote`.

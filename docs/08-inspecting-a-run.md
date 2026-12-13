@@ -55,7 +55,7 @@ without a server.
 
 | Part | Content |
 |---|---|
-| Top bar | The outcome, the seed and counts of the run. Find, navigation buttons, and the Processes menu. |
+| Top bar | The outcome, the seed and counts of the run. Find, navigation buttons, and the Processes and Fields menus. |
 | Diagram | One column for each process. One row for each event, in run order, with the clock on the right. |
 | State table | Below the diagram. The published state of each process after the selected row. |
 | Side panel | The operations of the run. The workload, the legend and the keys when no row is selected. The details of the selected row otherwise. |
@@ -83,16 +83,33 @@ records, for example `peace_msg: prepare`.
 ### State
 
 A process publishes state with `eta_observe`. A run with the option
-`log => messages` records each change of published state as a row. The option
-`log_view` takes a function that reduces the state to a smaller term. If the
-function returns a map, the state table has one row for each key.
+`log => messages` records each change of published state as a row. The state
+table has one row for each field of the state:
 
-Click a cell of the state table to list every change of that key.
+| Published state | Fields |
+|---|---|
+| A map | One field for each key |
+| A record | One field for each record field |
+| An Elixir struct | One field for each struct field |
+| A map with a record or a struct as the value of a key | One field `Key.field` for each field, such as `core.commit_index` |
+| Any other term | One field, `state` |
+
+The Fields menu shows and hides fields. A state row is shown only when a shown
+field changed in that row. The page keeps the hidden fields for each harness in
+the storage of the browser, so a later page of the same harness opens with the
+same fields.
+
+Click a cell of the state table to list every change of that field.
+
+The option `log_view` takes a function that reduces the state to a smaller term
+before the log records it. The page then needs less space, because each state
+row holds the whole state.
 
 ### Terms
 
 The side panel pretty prints each term. A tuple that matches a record
-definition of a loaded module prints as that record. A binary that is not text
+definition of a loaded module prints as that record. An Elixir struct prints as
+`%Name{field: value}`, with its fields in alphabetical order. A binary that is not text
 prints as its size and its first bytes in hexadecimal. Hover a binary to copy
 it as Erlang or as hexadecimal. The Raw binaries checkbox shows binaries in the
 decimal form that Erlang prints.

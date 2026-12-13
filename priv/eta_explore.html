@@ -48,14 +48,14 @@ button, input[type=search] {
 button { cursor: pointer; }
 button:hover { background: var(--band); }
 input[type=search] { width: 180px; }
-#pick {
+#pick, #fpick {
   position: absolute; right: 12px; top: 100%; z-index: 20; background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; padding: 8px; width: 330px;
   max-height: 60vh; overflow: auto; box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
 }
-#pick[hidden] { display: none; }
-#pick label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 0; }
-#pick .row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+#pick[hidden], #fpick[hidden] { display: none; }
+#pick label, #fpick label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 0; }
+#pick .row, #fpick .row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 #main { flex: 1; display: flex; min-height: 0; }
 #left { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #view { flex: 1; overflow: auto; position: relative; min-height: 0; }
@@ -203,8 +203,10 @@ svg .selband { fill: var(--sel); }
     <label title="Show binaries as decimal bytes, as Erlang prints them"><input type="checkbox" id="rawbin"> Raw binaries</label>
     <label title="Show steps that sent, logged and changed nothing"><input type="checkbox" id="empty"> Steps with no events <span id="emptyn" class="help"></span></label>
     <button id="procs" aria-expanded="false">Processes</button>
+    <button id="fields" aria-expanded="false" title="Choose the state fields to show">Fields</button>
   </span>
   <div id="pick" hidden></div>
+  <div id="fpick" hidden></div>
 </div>
 <div id="main">
   <div id="left">
@@ -234,7 +236,7 @@ const RH = 24, CW = 150, G = 250, HEAD = 46, STUB = 54;
 const TEXTW = 480;
 const $ = id => document.getElementById(id);
 const view = $("view"), cols = $("cols"), body = $("body"), svg = $("svg"), gut = $("gut"), side = $("detail");
-const statep = $("statep"), pick = $("pick");
+const statep = $("statep"), pick = $("pick"), fpick = $("fpick");
 const html = s => s.replace(/[&<>"]/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch]));
 // A binary that is not text prints as its bytes in decimal, such as <<51,95,220,6>>. The page shows
 // such a binary as its size and its bytes in hexadecimal. The short form, for rows and the diagram,
@@ -310,8 +312,9 @@ function prettyText(s) {
   }
 }
 // Returns an item: a list of parts. A part is a string or a node {open, close, items}.
-// The start of a record, such as #core{ or #'my rec'{.
-const RECOPEN = /^#(?:[a-z][A-Za-z0-9_@]*|'(?:[^'\\]|\\.)*')\{/;
+// The start of a record, such as #core{ or #'my rec'{, or of an Elixir struct, such as
+// %Peace.Msg{ or %:name{.
+const RECOPEN = /^(?:#(?:[a-z][A-Za-z0-9_@]*|'(?:[^'\\]|\\.)*')|%(?:[A-Z]\w*(?:\.[A-Z]\w*)*|:[a-z][\w@]*))\{/;
 function parseTerm(s) {
   const top = {open: "", close: "", items: [[]]}, stack = [top];
   let i = 0;
@@ -338,7 +341,7 @@ function parseTerm(s) {
       if (stack.length === 0 || node.close !== c) throw new Error("close");
       if (node.items.length === 1 && node.items[0].length === 0) node.items = [];
       i++; continue;
-    } else if (c === "," && stack.length > 1) { cur().items.push([]); i++; continue; }
+    } else if (c === "," && stack.length > 1) { cur().items.push([]); i++; while (s[i] === " ") i++; continue; }
     else j = i + 1;
     push(s.slice(i, j)); i = j;
   }
@@ -346,23 +349,25 @@ function parseTerm(s) {
   return top.items[0];
 }
 const flatItem = item => item.map(p => typeof p === "string" ? p : flatNode(p)).join("");
-const flatNode = n => n.open + n.items.map(flatItem).join(",") + n.close;
+// A struct separates its fields with ", ", as Elixir prints them. Erlang terms use ",".
+const flatNode = n => n.open + n.items.map(flatItem).join(n.open.startsWith("%") ? ", " : ",") + n.close;
 // Lays out an item that starts at column col. An item can be a field of a record, such as
-// "body = #propose{...}", or an association of a map, such as "key => [...]".
+// "body = #propose{...}", a field of a struct, such as "body: %Vote{...}", or an association
+// of a map, such as "key => [...]".
 // - A record that does not fit puts each field on a line of its own, indented by FIELD
 //   characters from the start of the line of the record. A deep record therefore does not
 //   drift to the right.
 // - Another value that does not fit after the name of its field or its key starts on the
 //   next line, indented by FIELD characters from the name.
 const FIELD = 4;
-const isRecord = n => n.open.startsWith("#") && n.open !== "#{";
+const isRecord = n => (n.open.startsWith("#") && n.open !== "#{") || n.open.startsWith("%");
 function layoutItem(item, col) {
   let out = "";
   item.forEach((p, k) => {
     const c = out.lastIndexOf("\n") < 0 ? col + out.length : out.length - out.lastIndexOf("\n") - 1;
     if (typeof p === "string") { out += p; return; }
     const before = k > 0 ? item[k - 1] : null, under = col + FIELD;
-    const named = typeof before === "string" && / (=|=>) $/.test(before);
+    const named = typeof before === "string" && /(?: =| =>|:) $/.test(before);
     if (named && !isRecord(p) && c + flatNode(p).length > WIDTH && under < c) {
       out = out.replace(/ $/, "") + "\n" + " ".repeat(under) + layoutNode(p, under, under);
     } else {
@@ -419,6 +424,16 @@ const stateRows = C.map(() => []), stateMaps = new Map(), changed = new Map();
   }
 }
 const stateCols = C.map((_, c) => c).filter(c => stateRows[c].length > 0);
+// The fields of the state table. The reader hides fields with the control "Fields". The page
+// keeps the hidden fields for each harness where the browser allows storage.
+const allFields = [...new Set([].concat(...[...stateMaps.values()].map(m => [...m.keys()])))]
+  .sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+const FIELDS_KEY = "eta.explore.fields." + (D.meta.harness || "");
+const hiddenFields = new Set((() => { try { return JSON.parse(localStorage.getItem(FIELDS_KEY) || "[]"); } catch (err) { return []; } })());
+const fieldShown = k => !hiddenFields.has(k);
+const saveFields = () => { try { localStorage.setItem(FIELDS_KEY, JSON.stringify([...hiddenFields])); } catch (err) { /* no storage */ } };
+// The changed fields of a state row that are shown.
+const shownChanged = i => changed.get(i).filter(fieldShown);
 const opText = i => R[i].d || R[i].t;
 const WL = D.meta.workload || null;
 if (WL) { $("title").textContent = WL.title; document.title = WL.title + " \u2013 eta run"; }
@@ -484,9 +499,10 @@ let stubs = true;
 // Whether a step with no shown row below it is shown.
 let emptySteps = false;
 if (D.meta.focus && D.meta.focus.length) { shown.fill(false); shown[0] = true; D.meta.focus.forEach(c => shown[c] = true); stubs = false; }
-function rowShown(r) {
+function rowShown(r, i) {
   if (r.k === "m") return stubs ? shown[r.a] || shown[r.b] : shown[r.a] && shown[r.b];
   if (r.k === "a") return shown[r.b] && (stubs || shown[R[r.m].a]);
+  if (r.k === "v") return shown[r.p] && shownChanged(i).length > 0;
   return colsOf(r).some(c => shown[c]);
 }
 
@@ -502,7 +518,7 @@ function layout() {
   let hiddenEmpty = 0;
   for (let i = N - 1, any = false; i >= 0; i--) {
     const r = R[i];
-    if (!DRIVER[r.k]) { keep[i] = rowShown(r) ? 1 : 0; any = any || keep[i] === 1; }
+    if (!DRIVER[r.k]) { keep[i] = rowShown(r, i) ? 1 : 0; any = any || keep[i] === 1; }
     else { keep[i] = r.k !== "s" || any || (emptySteps && shown[r.p]) ? 1 : 0; if (r.k === "s" && !any && shown[r.p]) hiddenEmpty++; any = false; }
   }
   vis = [];
@@ -527,7 +543,7 @@ function label(i) {
     case "m": return `<span class="c-${r.f} mono">${esc(cut(r.g, 28))}</span>` + (r.f === "ok" ? "" : ` <span class="w">${r.f === "delay" ? "delayed " + r.d + " ms" : r.f === "drop" ? "dropped" : "not sent"}</span>`);
     case "a": return `<span class="c-delay mono">${esc(cut(R[r.m].g, 28))}</span> <span class="w">arrives</span>`;
     case "t": return `<span class="c-timer">timer</span> <span class="w mono">${esc(cut(r.t, 40))}</span>`;
-    case "v": return `<span class="c-state">state</span> <span class="w mono">${esc(cut(changed.get(i).join(", "), 40))}</span>`;
+    case "v": return `<span class="c-state">state</span> <span class="w mono">${esc(cut(shownChanged(i).join(", "), 40))}</span>`;
     default: return `<span class="c-log">log</span> <span class="w mono">${esc(cut(r.t, 40))}</span>`;
   }
 }
@@ -646,7 +662,7 @@ function draw() {
       case "t": s += `<rect x="${cx - 4}" y="${y - 4}" width="8" height="8" fill="var(--timer)"/><text x="${cx + 9}" y="${y + 4}">${esc(cut(r.t, 44))}</text>`; break;
       case "v": {
         const now = stateMaps.get(i);
-        const text = changed.get(i).map(k => now.has(k) ? k + ": " + now.get(k) : k + " removed").join("  ");
+        const text = shownChanged(i).map(k => now.has(k) ? k + ": " + now.get(k) : k + " removed").join("  ");
         s += `<rect x="${cx - 4}" y="${y - 4}" width="8" height="8" transform="rotate(45 ${cx} ${y})" fill="var(--bg)" stroke="var(--state)" stroke-width="2"/><text x="${cx + 10}" y="${y + 4}">${esc(cut(text, 70))}</text>`;
         break;
       }
@@ -715,9 +731,11 @@ function detail() {
   if (r.k === "v") {
     const now = stateMaps.get(sel), list = stateRows[r.p], at = list.indexOf(sel);
     const before = at > 0 ? stateMaps.get(list[at - 1]) : new Map();
-    h += `<h3>Changed keys</h3><ul>` + changed.get(sel).map(k =>
+    const hiddenChanged = changed.get(sel).filter(k => !fieldShown(k));
+    h += `<h3>Changed fields</h3><ul>` + shownChanged(sel).map(k =>
       `<li class="wrap"><b class="mono">${esc(k)}</b><br><span class="help">before</span><pre>${before.has(k) ? pretty(before.get(k)) : "(none)"}</pre>` +
       `<span class="help">after</span><pre>${now.has(k) ? pretty(now.get(k)) : "(none)"}</pre></li>`).join("") + `</ul>`;
+    if (hiddenChanged.length) h += `<p class="help">Hidden fields that changed: <span class="mono">${esc(hiddenChanged.join(", "))}</span></p>`;
   }
   if (DRIVER[r.k]) {
     let items = "";
@@ -813,9 +831,9 @@ function stateTable() {
   while (end < N && !DRIVER[R[end].k]) end++;
   const rows = showCols.map(c => stateRowAt(c, Math.max(at, end - 1)));
   const keys = [], seen = new Set();
-  rows.forEach(i => { if (i >= 0) for (const k of stateMaps.get(i).keys()) if (!seen.has(k)) { seen.add(k); keys.push(k); } });
+  rows.forEach(i => { if (i >= 0) for (const k of stateMaps.get(i).keys()) if (!seen.has(k) && fieldShown(k)) { seen.add(k); keys.push(k); } });
   keys.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
-  let h = `<h2>State after row ${Math.max(at, end - 1)}</h2><table><thead><tr><th class="key">key</th>` +
+  let h = `<h2>State after row ${Math.max(at, end - 1)}</h2><table><thead><tr><th class="key">field</th>` +
     showCols.map(c => `<th>${esc(C[c].name)}</th>`).join("") + `</tr></thead><tbody>`;
   for (const k of keys) {
     h += `<tr><td class="key mono">${esc(k)}</td>`;
@@ -866,6 +884,7 @@ function select(i, scroll) {
     colsOf(R[i]).forEach(c => shown[c] = true);
     if (R[i].k === "a") shown[R[R[i].m].a] = true;
     if (R[i].k === "s") { shown[R[i].p] = true; emptySteps = true; $("empty").checked = true; }
+    if (R[i].k === "v" && !shownChanged(i).length) { changed.get(i).forEach(k => hiddenFields.delete(k)); saveFields(); fieldPicker(); }
     layout(); picker();
     while (i < N - 1 && pos[i] < 0) i++;
   }
@@ -913,6 +932,30 @@ function picker() {
     `<label><input type="checkbox" id="stubs"${stubs ? " checked" : ""}> Show messages to and from hidden processes</label><hr>` +
     C.map((c, i) => i === 0 ? "" : `<label title="${esc(c.name)}"><input type="checkbox" data-c="${i}"${shown[i] ? " checked" : ""}> ${esc(c.name)} <span class="help">${esc(c.id)}</span></label>`).join("");
 }
+// The list of state fields, with a checkbox for each field.
+function fieldPicker() {
+  fpick.innerHTML = `<div class="row"><button data-set="all">All</button><button data-set="none">None</button></div><hr>` +
+    (allFields.length ? allFields.map(k => `<label title="${esc(k)}"><input type="checkbox" data-k="${esc(k)}"${fieldShown(k) ? " checked" : ""}> <span class="mono">${esc(k)}</span></label>`).join("")
+      : `<p class="help">No state</p>`);
+  const n = allFields.filter(fieldShown).length;
+  $("fields").textContent = n < allFields.length ? `Fields (${n} of ${allFields.length})` : "Fields";
+  $("fields").hidden = !allFields.length;
+}
+fpick.addEventListener("change", e => {
+  const k = e.target.dataset.k;
+  if (k === undefined) return;
+  if (e.target.checked) hiddenFields.delete(k); else hiddenFields.add(k);
+  saveFields(); fieldPicker(); relayout();
+}, {signal});
+fpick.addEventListener("click", e => {
+  const set = e.target.dataset.set;
+  if (!set) return;
+  hiddenFields.clear();
+  if (set === "none") allFields.forEach(k => hiddenFields.add(k));
+  saveFields(); fieldPicker(); relayout();
+}, {signal});
+$("fields").onclick = () => { fpick.hidden = !fpick.hidden; $("fields").setAttribute("aria-expanded", String(!fpick.hidden)); };
+
 function relayout() {
   layout(); picker();
   if (sel >= 0 && pos[sel] < 0) sel = -1;
@@ -945,7 +988,10 @@ body.addEventListener("click", e => {
 document.addEventListener("click", e => {
   const t = e.target.closest("a[data-i]");
   if (t) select(+t.dataset.i, true);
+  // A button of a menu redraws the menu, so the target of its click is no longer in the page.
+  if (!e.target.isConnected) return;
   if (!pick.hidden && !e.target.closest("#pick") && e.target !== $("procs")) { pick.hidden = true; $("procs").setAttribute("aria-expanded", "false"); }
+  if (!fpick.hidden && !e.target.closest("#fpick") && e.target !== $("fields")) { fpick.hidden = true; $("fields").setAttribute("aria-expanded", "false"); }
 }, {signal});
 statep.addEventListener("click", e => { const t = e.target.closest("td.val"); if (t) history(+t.dataset.c, t.dataset.k); }, {signal});
 $("opsp").addEventListener("click", e => { const t = e.target.closest("li[data-i]"); if (t) select(+t.dataset.i, true); }, {signal});
@@ -975,10 +1021,10 @@ document.addEventListener("keydown", e => {
   else if (e.key === "[") action(-1);
   else if (e.key === "}") op(1);
   else if (e.key === "{") op(-1);
-  else if (e.key === "Escape") { if (pick.hidden) home(); else pick.hidden = true; }
+  else if (e.key === "Escape") { if (!pick.hidden) pick.hidden = true; else if (!fpick.hidden) fpick.hidden = true; else home(); }
 }, {signal});
 
-facts(); layout(); picker(); opsList(); draw();
+facts(); fieldPicker(); layout(); picker(); opsList(); draw();
 detail(); stateTable();
 
 
