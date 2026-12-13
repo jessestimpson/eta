@@ -32,8 +32,6 @@ code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 }
 #top h1 { font-size: 14px; margin: 0; cursor: pointer; }
 #top h1:hover { text-decoration: underline; }
-#side ul.read { list-style: disc; padding-left: 18px; color: var(--mut); }
-#side ul.read li { white-space: normal; overflow: visible; padding: 1px 0; }
 #side table.keys th { width: 46%; white-space: nowrap; color: var(--fg); }
 kbd { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border: 1px solid var(--line);
   border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--band); }
@@ -59,7 +57,7 @@ input[type=search] { width: 180px; }
 #pick label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 0; }
 #pick .row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 #main { flex: 1; display: flex; min-height: 0; }
-#left { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#left { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #view { flex: 1; overflow: auto; position: relative; min-height: 0; }
 #statep { height: 36%; overflow: auto; border-top: 1px solid var(--line); }
 #statep[hidden] { display: none; }
@@ -111,7 +109,12 @@ input[type=search] { width: 180px; }
 .c-ok { color: var(--ok); } .c-delay { color: var(--delay); } .c-drop { color: var(--drop); }
 .c-dead { color: var(--dead); } .c-timer { color: var(--timer); } .c-log { color: var(--log); }
 .c-state { color: var(--state); }
-#side { width: 390px; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.split { flex: none; background: var(--line); touch-action: none; }
+.split.v { width: 4px; cursor: col-resize; }
+.split.h { height: 4px; cursor: row-resize; }
+.split:hover, .split.drag { background: var(--ok); }
+#vsplit:has(+ #statep[hidden]) { display: none; }
+#side { width: 390px; display: flex; flex-direction: column; min-height: 0; }
 #opsp { max-height: 38%; overflow: auto; padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
 #opsp h2 { display: flex; justify-content: space-between; align-items: center; }
 #opsp li { cursor: pointer; padding: 2px 6px !important; border-radius: 4px; }
@@ -143,6 +146,18 @@ svg text.op { fill: var(--op); font-weight: 700; font-size: 12px; stroke: var(--
   overflow-wrap: anywhere; font-size: 12px; max-height: 50vh; overflow: auto;
 }
 a { color: var(--ok); cursor: pointer; text-decoration: underline; }
+#side pre.src { white-space: pre; overflow-x: auto; padding: 6px 0; }
+#side pre.src > span { display: block; padding: 0 8px; }
+#side pre.src > span.at { background: var(--chg); }
+#side pre.src .t-k { color: var(--timer); }
+#side pre.src .t-s { color: var(--log); }
+#side pre.src .t-c { color: var(--mut); font-style: italic; }
+#side pre.src .t-a { color: var(--op); }
+#side pre.src .t-v { color: var(--delay); }
+#side pre.src .t-m { color: var(--state); }
+#side pre.src .t-n { color: var(--ok); }
+#side pre.src .t-o { font-weight: 600; }
+#side pre.src i { display: inline-block; min-width: 3.5em; color: var(--mut); font-style: normal; user-select: none; }
 #side pre span.bin { border-bottom: 1px dotted var(--mut); cursor: default; white-space: nowrap; }
 #side pre span.bin:hover { background: var(--sel); }
 #binmenu {
@@ -159,7 +174,8 @@ a { color: var(--ok); cursor: pointer; text-decoration: underline; }
 .help { color: var(--mut); }
 @media (max-width: 1000px) {
   #main { flex-direction: column; }
-  #side { width: auto; height: 30%; border-left: 0; border-top: 1px solid var(--line); }
+  #side { width: auto; height: 30%; border-top: 0; }
+  .split.v { width: auto; height: 4px; cursor: row-resize; }
   #tools { margin-left: 0; }
 }
 svg text { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: var(--fg);
@@ -176,16 +192,16 @@ svg .selband { fill: var(--sel); }
   <h1 id="title">eta run</h1>
   <span id="facts"></span>
   <span id="tools">
-    <input id="find" type="search" placeholder="Find text, then Enter" aria-label="Find text">
-    <button id="prev" title="Previous action of the driver ([)">&#9650; action</button>
-    <button id="next" title="Next action of the driver (])">&#9660; action</button>
+    <input id="find" type="search" placeholder="Find" aria-label="Find">
+    <button id="prev" title="Previous driver action ([)">&#9650; action</button>
+    <button id="next" title="Next driver action (])">&#9660; action</button>
     <button id="prevop" title="Previous operation ({)">&#9650; op</button>
     <button id="nextop" title="Next operation (})">&#9660; op</button>
-    <button id="home" title="Clear the selection and show the workload and the run (Escape)">Overview</button>
-    <button id="first">First</button>
-    <button id="last">Last</button>
-    <label title="Show a binary that is not text as its bytes in decimal, as Erlang prints it. Otherwise the page shows its size and its bytes in hexadecimal."><input type="checkbox" id="rawbin"> Raw binaries</label>
-    <label title="A step with no event below it: the process ran, and sent nothing, logged nothing and published no new state."><input type="checkbox" id="empty"> Steps with no events <span id="emptyn" class="help"></span></label>
+    <button id="home" title="Clear selection (Esc)">Overview</button>
+    <button id="first" title="First row">First</button>
+    <button id="last" title="Last row">Last</button>
+    <label title="Show binaries as decimal bytes, as Erlang prints them"><input type="checkbox" id="rawbin"> Raw binaries</label>
+    <label title="Show steps that sent, logged and changed nothing"><input type="checkbox" id="empty"> Steps with no events <span id="emptyn" class="help"></span></label>
     <button id="procs" aria-expanded="false">Processes</button>
   </span>
   <div id="pick" hidden></div>
@@ -196,16 +212,23 @@ svg .selband { fill: var(--sel); }
       <div id="cols"><div id="corner">row &middot; event</div></div>
       <div id="body"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg><div id="gut"></div></div>
     </div>
+    <div id="vsplit" class="split h" title="Drag to resize"></div>
     <div id="statep" hidden></div>
   </div>
+  <div id="hsplit" class="split v" title="Drag to resize"></div>
   <div id="side"><div id="opsp"></div><div id="detail"></div></div>
-  <div id="binmenu"><pre id="binfull"></pre><button id="copyerl">Copy as Erlang</button><button id="copyhex">Copy as hexadecimal</button><span class="note" id="binnote"></span></div>
+  <div id="binmenu"><pre id="binfull"></pre><button id="copyerl">Copy as Erlang</button><button id="copyhex">Copy as hex</button><span class="note" id="binnote"></span></div>
 </div>
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
 "use strict";
-const D = JSON.parse(document.getElementById("data").textContent);
+// Builds the page from the recording `D`.
+function boot(D) {
+const ac = new AbortController(), signal = ac.signal;
 const R = D.rows, C = D.cols, N = R.length;
+// The source lines that rows refer to, by module. A row has its location in `x`, as [module, line].
+const SRC = D.src || {};
+const srcFile = ([mod, line]) => (SRC[mod] ? SRC[mod].file : mod) + ":" + line;
 const RH = 24, CW = 150, G = 250, HEAD = 46, STUB = 54;
 // The width in pixels that the longest text of an event needs after its column: 70 characters.
 const TEXTW = 480;
@@ -360,7 +383,7 @@ function layoutNode(n, col, base) {
   return n.open + n.items.map(it => layoutItem(it, inner)).join("," + pad) + n.close;
 }
 const DRIVER = {s: 1, o: 1, c: 1, f: 1};
-const FATE = {ok: "delivered", delay: "delayed", drop: "dropped by the network", dead: "not sent: the destination had exited"};
+const FATE = {ok: "delivered", delay: "delayed", drop: "dropped", dead: "not sent (destination exited)"};
 
 // The columns that a row concerns. A row of the driver concerns no column.
 function colsOf(r) {
@@ -424,12 +447,13 @@ function opsList() {
       `<li id="op${i}" data-i="${i}" title="${esc(R[i].t)}"><span class="n">${n + 1} &middot; ${clockAt[i]} ms</span><span class="mono${R[i].d ? " term" : ""}">${esc(cut(R[i].t, 60))}</span>` +
       (R[i].d ? `<span class="d">${esc(R[i].d)}</span>` : "") +
       `<span class="span">${spanText(i)}</span></li>`).join("") + `</ul>`
-      : `<p class="help">The run has no operation.</p>`);
+      : `<p class="help">No operations</p>`);
 }
 function spanText(i) {
   const sp = spans.get(i), procs = (R[i].c || []).map(c => C[c].name);
-  if (sp.end === i) return "created no process that ran";
-  return `rows ${sp.start} to ${sp.end}, ${clockAt[sp.start]} to ${clockAt[sp.end]} ms` + (procs.length ? `, ${esc(cut(procs.join(", "), 50))}` : "");
+  if (sp.end === i) return "no processes";
+  const t0 = clockAt[sp.start], t1 = clockAt[sp.end];
+  return `rows ${sp.start}–${sp.end} · ${t0 === t1 ? t0 : t0 + "–" + t1} ms` + (procs.length ? ` · ${esc(cut(procs.join(", "), 50))}` : "");
 }
 function opsMark() {
   document.querySelectorAll("#opsp li.cur, #opsp li.run").forEach(e => e.classList.remove("cur", "run"));
@@ -500,7 +524,7 @@ function label(i) {
     case "o": return `&#9670; op <span${r.d ? "" : ' class="mono"'}>${esc(cut(opText(i), 60))}</span>`;
     case "c": return `clock <span class="w">${r.ms} ms</span>`;
     case "f": return `end of run`;
-    case "m": return `<span class="c-${r.f} mono">${esc(cut(r.g, 28))}</span>` + (r.f === "ok" ? "" : ` <span class="w">${r.f === "delay" ? "delayed " + r.d + " ms" : r.f === "drop" ? "dropped" : "dead"}</span>`);
+    case "m": return `<span class="c-${r.f} mono">${esc(cut(r.g, 28))}</span>` + (r.f === "ok" ? "" : ` <span class="w">${r.f === "delay" ? "delayed " + r.d + " ms" : r.f === "drop" ? "dropped" : "not sent"}</span>`);
     case "a": return `<span class="c-delay mono">${esc(cut(R[r.m].g, 28))}</span> <span class="w">arrives</span>`;
     case "t": return `<span class="c-timer">timer</span> <span class="w mono">${esc(cut(r.t, 40))}</span>`;
     case "v": return `<span class="c-state">state</span> <span class="w mono">${esc(cut(changed.get(i).join(", "), 40))}</span>`;
@@ -531,7 +555,7 @@ function facts() {
   const m = D.meta, count = {ok: 0, delay: 0, drop: 0, dead: 0};
   R.forEach(r => { if (r.k === "m") count[r.f]++; });
   $("facts").innerHTML =
-    `<span class="badge ${m.outcome === "ok" ? "ok" : "bad"}">${esc(cut(m.outcome, 40))}</span> ` +
+    `<span class="badge ${m.outcome === "ok" ? "ok" : m.outcome === "paused" || m.outcome === "none" ? "" : "bad"}">${esc(cut(m.outcome, 40))}</span> ` +
     [["seed", m.seed], ["steps", m.steps], ["operations", m.ops], ["clock", m.clock_ms + " ms"],
      ["processes", C.length - 1], ["messages", count.ok + count.delay + count.drop + count.dead],
      ["delayed", count.delay], ["dropped", count.drop]]
@@ -613,7 +637,7 @@ function draw() {
     switch (r.k) {
       case "s": if (cx !== null) s += `<circle cx="${cx}" cy="${y}" r="6" fill="var(--fg)"/>`; break;
       case "o": s += `<rect x="${colX[0] - 5}" y="${y - 5}" width="10" height="10" transform="rotate(45 ${colX[0]} ${y})" fill="var(--op)"/>` +
-        `<text class="op" x="${colX[0] + 14}" y="${y + 4}">operation ${opRows.indexOf(i) + 1} of ${opRows.length}: ${esc(cut(opText(i), 110))}</text>`; break;
+        `<text class="op" x="${colX[0] + 14}" y="${y + 4}">op ${opRows.indexOf(i) + 1}/${opRows.length}: ${esc(cut(opText(i), 110))}</text>`; break;
       case "c": s += `<line x1="${G}" y1="${y}" x2="${W}" y2="${y}" stroke="var(--mut)" stroke-dasharray="2 4"/><text x="${G + 8}" y="${y - 3}">clock ${r.ms} ms</text>`; break;
       case "f": s += `<line x1="${G}" y1="${y}" x2="${W}" y2="${y}" stroke="var(--fg)" stroke-width="2"/>`; break;
       case "m": s += drawMessage(i, top); break;
@@ -640,35 +664,35 @@ function detail() {
   measureWidth();
   const m = D.meta;
   if (sel < 0) {
-    side.innerHTML = (WL ? `<h2>Workload: ${esc(WL.title)}</h2><p class="wl">${esc(WL.text)}</p>` +
+    side.innerHTML = (WL ? `<h2>${esc(WL.title)}</h2><p class="wl">${esc(WL.text)}</p>` +
       (WL.facts.length ? `<table class="facts">${WL.facts.map(([k, v]) => `<tr><th>${esc(k)}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</table>` : "") + `<h3>Run</h3><dl>` : `<h2>Run</h2><dl>`) + `<dt>Outcome</dt><dd>${esc(m.outcome)}</dd><dt>Seed</dt><dd class="mono">${esc(m.seed)}</dd>` +
-      `<dt>Rows</dt><dd>${vis.length} shown of ${N}</dd></dl>` +
-      (m.violation === null ? "" : `<h3>Violation</h3><pre>${pretty(m.violation)}</pre><p>${link(N - 1, "Go to the last row")}</p>`) +
-      `<h3>Reading the page</h3><ul class="read">` +
-      `<li>A column is a process.</li>` +
-      `<li>A row is an event, in the order of the run. The time at the right is the clock.</li>` +
-      `<li>A shaded row with &#9670; is an operation: what the harness told the system to do.</li>` +
-      `<li>A numbered bar left of the columns spans an operation and the processes that it started.</li>` +
-      `<li>&#9679; is a step of a process. The rows below it happened in that step.</li>` +
-      `<li>&rarr; is a message. A sloped arrow is a delayed message. &times; is a message that was not delivered.</li>` +
-      `<li>&#9632; is a timer. &#9671; is a change of state.</li>` +
-      (stateCols.length ? `<li>The table below the diagram is the state of each process after the selected row. A highlighted cell just changed.</li>` : "") +
-      `<li>Click a row for its details.</li>` +
-      `</ul>` +
+      `<dt>Rows</dt><dd>${vis.length} of ${N} shown</dd></dl>` +
+      (m.violation === null ? "" : `<h3>Violation</h3><pre>${pretty(m.violation)}</pre><p>${link(N - 1, "Go to last row")}</p>`) +
+      `<h3>Legend</h3><table class="facts keys">` +
+      `<tr><th>Column</th><td>Process</td></tr>` +
+      `<tr><th>Row</th><td>Event, in run order. Clock on the right.</td></tr>` +
+      `<tr><th>&#9670; shaded row</th><td>Operation: input from the harness</td></tr>` +
+      `<tr><th>Numbered bar</th><td>Span of an operation and the processes it started</td></tr>` +
+      `<tr><th>&#9679;</th><td>Process step. The rows below it happened during the step.</td></tr>` +
+      `<tr><th>&rarr;</th><td>Message. Sloped: delayed. &times;: not delivered.</td></tr>` +
+      `<tr><th>&#9632;</th><td>Timer</td></tr>` +
+      `<tr><th>&#9671;</th><td>State change</td></tr>` +
+      (stateCols.length ? `<tr><th>State table</th><td>State after the selected row. Highlighted: changed.</td></tr>` : "") +
+      `</table>` +
       `<h3>Keys</h3><table class="facts keys">` +
-      `<tr><th><kbd>&uarr;</kbd> <kbd>&darr;</kbd> or <kbd>k</kbd> <kbd>j</kbd></th><td>Previous or next row</td></tr>` +
-      `<tr><th><kbd>{</kbd> <kbd>}</kbd></th><td>Previous or next operation</td></tr>` +
-      `<tr><th><kbd>[</kbd> <kbd>]</kbd></th><td>Previous or next action of the driver</td></tr>` +
-      `<tr><th><kbd>Esc</kbd></th><td>Back to this overview</td></tr>` +
-      `<tr><th><kbd>&crarr;</kbd> <kbd>&#8679;</kbd>+<kbd>&crarr;</kbd></th><td>In the find box: next or previous match</td></tr>` +
+      `<tr><th><kbd>&uarr;</kbd> <kbd>&darr;</kbd> or <kbd>k</kbd> <kbd>j</kbd></th><td>Previous / next row</td></tr>` +
+      `<tr><th><kbd>{</kbd> <kbd>}</kbd></th><td>Previous / next operation</td></tr>` +
+      `<tr><th><kbd>[</kbd> <kbd>]</kbd></th><td>Previous / next driver action</td></tr>` +
+      `<tr><th><kbd>Esc</kbd></th><td>Clear selection</td></tr>` +
+      `<tr><th><kbd>&crarr;</kbd> <kbd>&#8679;</kbd>+<kbd>&crarr;</kbd></th><td>Next / previous match (in Find)</td></tr>` +
       `</table>`;
     return;
   }
   const r = R[sel];
-  const kind = {s: "Step", o: "Operation", c: "Clock advance", f: "End of run", m: "Message", a: "Arrival of a delayed message", t: "Timer", l: "Log", v: "Change of state"}[r.k];
-  let h = `<h2>Row ${sel}: ${kind}</h2><dl><dt>Clock</dt><dd>${clockAt[sel]} ms</dd><dt>Log number</dt><dd>${r.q}</dd>`;
+  const kind = {s: "Step", o: "Operation", c: "Clock advance", f: "End of run", m: "Message", a: "Delayed message arrives", t: "Timer", l: "Log", v: "State change"}[r.k];
+  let h = `<h2>Row ${sel}: ${kind}</h2><dl><dt>Clock</dt><dd>${clockAt[sel]} ms</dd><dt>Sequence</dt><dd>${r.q}</dd>`;
   const act = actionOf[sel];
-  if (act !== sel) h += `<dt>During</dt><dd>${link(act, "row " + act)} ${label(act)}</dd>`;
+  if (act !== sel) h += `<dt>In</dt><dd>${link(act, "row " + act)} ${label(act)}</dd>`;
   let text = null;
   if (r.k === "s") h += `<dt>Process</dt><dd>${proc(r.p)}</dd>`;
   if (r.k === "o" && r.d) h += `<dt>Description</dt><dd>${esc(r.d)}</dd>`;
@@ -677,29 +701,104 @@ function detail() {
   if (r.k === "m") {
     h += `<dt>From</dt><dd>${proc(r.a)}</dd><dt>To</dt><dd>${proc(r.b)}</dd><dt>Tag</dt><dd class="mono">${esc(r.g)}</dd>` +
       `<dt>Result</dt><dd class="c-${r.f}">${FATE[r.f]}${r.f === "delay" ? " by " + r.d + " ms" : ""}</dd>`;
-    if (r.f === "delay") h += `<dt>Arrival</dt><dd>${r.r === null ? "not in this run" : link(r.r, "row " + r.r) + " at " + clockAt[r.r] + " ms"}</dd>`;
+    if (r.f === "delay") h += `<dt>Arrival</dt><dd>${r.r === null ? "after the end of the run" : link(r.r, "row " + r.r) + " · " + clockAt[r.r] + " ms"}</dd>`;
     text = r.t;
   }
-  if (r.k === "a") { h += `<dt>To</dt><dd>${proc(r.b)}</dd><dt>Sent</dt><dd>${link(r.m, "row " + r.m)} at ${clockAt[r.m]} ms by ${proc(R[r.m].a)}</dd>`; text = R[r.m].t; }
+  if (r.k === "a") { h += `<dt>To</dt><dd>${proc(r.b)}</dd><dt>Sent</dt><dd>${link(r.m, "row " + r.m)} · ${clockAt[r.m]} ms · ${proc(R[r.m].a)}</dd>`; text = R[r.m].t; }
   if (r.k === "t") { h += `<dt>To</dt><dd>${proc(r.b)}</dd>`; text = r.t; }
   if (r.k === "l") { h += `<dt>Process</dt><dd>${proc(r.p)}</dd><dt>Label</dt><dd>${esc(r.n)}</dd>`; text = r.t; }
   if (r.k === "v") h += `<dt>Process</dt><dd>${proc(r.p)}</dd>`;
+  if (r.x) h += `<dt>Source</dt><dd class="mono"${SRC[r.x[0]] && SRC[r.x[0]].path ? ` title="${esc(SRC[r.x[0]].path)}"` : ""}>${esc(srcFile(r.x))}</dd>`;
   h += `</dl>`;
   if (text !== null) h += `<h3>Term</h3><pre>${pretty(text)}</pre>`;
+  if (r.x) h += source(r.x);
   if (r.k === "v") {
     const now = stateMaps.get(sel), list = stateRows[r.p], at = list.indexOf(sel);
     const before = at > 0 ? stateMaps.get(list[at - 1]) : new Map();
     h += `<h3>Changed keys</h3><ul>` + changed.get(sel).map(k =>
-      `<li class="wrap"><b class="mono">${esc(k)}</b><br><span class="help">before</span><pre>${before.has(k) ? pretty(before.get(k)) : "no value"}</pre>` +
-      `<span class="help">after</span><pre>${now.has(k) ? pretty(now.get(k)) : "no value"}</pre></li>`).join("") + `</ul>`;
+      `<li class="wrap"><b class="mono">${esc(k)}</b><br><span class="help">before</span><pre>${before.has(k) ? pretty(before.get(k)) : "(none)"}</pre>` +
+      `<span class="help">after</span><pre>${now.has(k) ? pretty(now.get(k)) : "(none)"}</pre></li>`).join("") + `</ul>`;
   }
   if (DRIVER[r.k]) {
     let items = "";
     for (let i = sel + 1; i < N && !DRIVER[R[i].k]; i++) items += `<li>${link(i, i)} ${label(i)}</li>`;
-    h += `<h3>Events of this action</h3>` + (items ? `<ul>${items}</ul>` : `<p class="help">None.</p>`);
+    h += `<h3>Events</h3>` + (items ? `<ul>${items}</ul>` : `<p class="help">None</p>`);
   }
   if (sel === N - 1 && m.violation !== null) h += `<h3>Violation</h3><pre>${pretty(m.violation)}</pre>`;
   side.innerHTML = h;
+}
+
+// The source lines around the location of a row, with the line of the row marked.
+function source([mod, line]) {
+  const lines = SRC[mod] ? SRC[mod].lines : {};
+  const nums = Object.keys(lines).map(Number).filter(n => Math.abs(n - line) <= 3).sort((a, b) => a - b);
+  if (!nums.length) return "";
+  const lang = langOf(SRC[mod].file);
+  const path = SRC[mod].path;
+  return `<h3 class="mono"${path ? ` title="${esc(path)}"` : ""}>${esc(SRC[mod].file)}</h3><pre class="src">` + nums.map(n =>
+    `<span${n === line ? ' class="at"' : ""}><i>${n}</i>${colour(lines[n], lang)}</span>`).join("") + `</pre>`;
+}
+
+// Syntax highlighting of one source line. Each language is a list of [class, pattern] pairs, tried in
+// order at each position. The first pattern that matches gives the token. A class of null leaves the
+// text plain. The page has only the lines near each location, so a line inside a string that spans
+// lines is coloured as code.
+const langOf = file => /\.(ex|exs)$/.test(file) ? "elixir" : /\.(erl|hrl|escript)$/.test(file) ? "erlang" : null;
+const ERLANG_KW = new Set("after and andalso band begin bnot bor bsl bsr bxor case catch cond div else end fun if let maybe not of or orelse receive rem try when xor".split(" "));
+const ELIXIR_KW = new Set("after alias and catch case cond def defp defmacro defmacrop defmodule defprotocol defimpl defstruct defdelegate defguard defguardp defexception do else end false fn for if import in nil not or quote raise receive require rescue reraise true try unless unquote use when with".split(" "));
+const LANGS = {
+  erlang: [
+    ["t-c", /%.*/y],
+    ["t-s", /"(?:\\.|[^"\\])*"?/y],
+    ["t-s", /\$(?:\\.|.)/y],
+    ["t-a", /'(?:\\.|[^'\\])*'?/y],
+    ["t-m", /\?\??[A-Za-z_][\w@]*/y],
+    ["t-m", /^\s*-[a-z_][\w@]*/y],
+    ["t-o", /#[a-z][\w@]*/y],
+    ["t-n", /\d+#[0-9a-zA-Z]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?/y],
+    ["t-v", /[A-Z_][\w@]*/y],
+    ["word", /[a-z][\w@]*/y],
+  ],
+  elixir: [
+    ["t-c", /#.*/y],
+    ["t-s", /~[a-zA-Z](?:\((?:\\.|[^)])*\)?|\[(?:\\.|[^\]])*\]?|\{(?:\\.|[^}])*\}?|<(?:\\.|[^>])*>?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|\/(?:\\.|[^\/])*\/?|\|(?:\\.|[^|])*\|?)[a-zA-Z]*/y],
+    ["t-s", /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/y],
+    ["t-a", /:(?:[a-zA-Z_][\w]*[?!]?|"(?:\\.|[^"\\])*"?)/y],
+    ["t-a", /[a-z_][\w]*[?!]?:(?=\s)/y],
+    ["t-m", /@[a-z_]\w*/y],
+    ["t-o", /%?[A-Z]\w*(?:\.[A-Z]\w*)*/y],
+    ["t-n", /0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?|\?(?:\\.|\S)/y],
+    ["word", /[a-z_][\w]*[?!]?/y],
+  ],
+};
+function colour(text, lang) {
+  const rules = LANGS[lang];
+  if (!rules) return html(text);
+  const kw = lang === "erlang" ? ERLANG_KW : ELIXIR_KW;
+  let out = "", plain = "", i = 0;
+  const flush = () => { out += html(plain); plain = ""; };
+  scan: while (i < text.length) {
+    for (const [cls, re] of rules) {
+      if (re.source.startsWith("^") && i > 0) continue;
+      re.lastIndex = re.source.startsWith("^") ? 0 : i;
+      const m = re.exec(text);
+      if (!m || m.index !== i || m[0] === "") continue;
+      let k = cls;
+      if (k === "word") {
+        if (kw.has(m[0])) k = "t-k";
+        else if (lang === "erlang" && text[i + m[0].length] === ":" && text[i + m[0].length + 1] !== ":") k = "t-o";
+        else if (lang === "erlang" && text[i + m[0].length] !== "(") k = "t-a";
+        else k = null;
+      }
+      flush();
+      out += k ? `<span class="${k}">${html(m[0])}</span>` : html(m[0]);
+      i += m[0].length;
+      continue scan;
+    }
+    plain += text[i++];
+  }
+  flush();
+  return out;
 }
 
 // The table of the state of each process after the selected row.
@@ -716,7 +815,7 @@ function stateTable() {
   const keys = [], seen = new Set();
   rows.forEach(i => { if (i >= 0) for (const k of stateMaps.get(i).keys()) if (!seen.has(k)) { seen.add(k); keys.push(k); } });
   keys.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
-  let h = `<h2>State of each process after row ${Math.max(at, end - 1)}</h2><table><thead><tr><th class="key">key</th>` +
+  let h = `<h2>State after row ${Math.max(at, end - 1)}</h2><table><thead><tr><th class="key">key</th>` +
     showCols.map(c => `<th>${esc(C[c].name)}</th>`).join("") + `</tr></thead><tbody>`;
   for (const k of keys) {
     h += `<tr><td class="key mono">${esc(k)}</td>`;
@@ -745,11 +844,11 @@ function history(c, key) {
   for (const i of stateRows[c]) {
     if (!changed.get(i).includes(key)) continue;
     const now = stateMaps.get(i);
-    items += `<li class="wrap">${link(i, "row " + i)} <span class="help">at ${clockAt[i]} ms, during ${link(actionOf[i], "row " + actionOf[i])} ${label(actionOf[i])}</span>` +
-      `<pre>${now.has(key) ? pretty(now.get(key)) : "no value"}</pre></li>`;
+    items += `<li class="wrap">${link(i, "row " + i)} <span class="help">${clockAt[i]} ms · in ${link(actionOf[i], "row " + actionOf[i])} ${label(actionOf[i])}</span>` +
+      `<pre>${now.has(key) ? pretty(now.get(key)) : "(none)"}</pre></li>`;
   }
-  side.innerHTML = `<h2>Changes of one key</h2><dl><dt>Process</dt><dd>${proc(c)}</dd><dt>Key</dt><dd class="mono">${esc(key)}</dd></dl>` +
-    `<h3>Each change, oldest first</h3><ul>${items}</ul>`;
+  side.innerHTML = `<h2>History</h2><dl><dt>Process</dt><dd>${proc(c)}</dd><dt>Key</dt><dd class="mono">${esc(key)}</dd></dl>` +
+    `<h3>Changes, oldest first</h3><ul>${items}</ul>`;
 }
 
 function highlight() {
@@ -811,7 +910,7 @@ function find(dir) {
 function picker() {
   pick.innerHTML = `<div class="row"><button data-set="all">All</button><button data-set="state">With state</button>` +
     (D.meta.focus && D.meta.focus.length ? `<button data-set="focus">Focus</button>` : "") + `</div>` +
-    `<label><input type="checkbox" id="stubs"${stubs ? " checked" : ""}> Show messages from and to processes that are not shown</label><hr>` +
+    `<label><input type="checkbox" id="stubs"${stubs ? " checked" : ""}> Show messages to and from hidden processes</label><hr>` +
     C.map((c, i) => i === 0 ? "" : `<label title="${esc(c.name)}"><input type="checkbox" data-c="${i}"${shown[i] ? " checked" : ""}> ${esc(c.name)} <span class="help">${esc(c.id)}</span></label>`).join("");
 }
 function relayout() {
@@ -824,34 +923,34 @@ pick.addEventListener("change", e => {
   if (c) shown[+c] = e.target.checked;
   else if (e.target.id === "stubs") stubs = e.target.checked;
   relayout();
-});
+}, {signal});
 pick.addEventListener("click", e => {
   const set = e.target.dataset.set;
   if (!set) return;
   const want = set === "all" ? null : new Set(set === "state" ? stateCols : D.meta.focus);
   for (let c = 1; c < C.length; c++) shown[c] = want === null || want.has(c);
   relayout();
-});
+}, {signal});
 $("procs").onclick = () => { pick.hidden = !pick.hidden; $("procs").setAttribute("aria-expanded", String(!pick.hidden)); };
 
 let pending = false;
-view.addEventListener("scroll", () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; draw(); }); } });
-window.addEventListener("resize", () => { layout(); draw(); measureWidth(); });
-gut.addEventListener("click", e => { const t = e.target.closest(".g"); if (t) select(+t.dataset.i, false); });
+view.addEventListener("scroll", () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; draw(); }); } }, {signal});
+window.addEventListener("resize", () => { layout(); draw(); measureWidth(); }, {signal});
+gut.addEventListener("click", e => { const t = e.target.closest(".g"); if (t) select(+t.dataset.i, false); }, {signal});
 body.addEventListener("click", e => {
   if (e.target.closest("#gut")) return;
   const p = Math.floor((e.clientY - body.getBoundingClientRect().top) / RH);
   if (p >= 0 && p < vis.length) select(vis[p], false);
-});
+}, {signal});
 document.addEventListener("click", e => {
   const t = e.target.closest("a[data-i]");
   if (t) select(+t.dataset.i, true);
   if (!pick.hidden && !e.target.closest("#pick") && e.target !== $("procs")) { pick.hidden = true; $("procs").setAttribute("aria-expanded", "false"); }
-});
-statep.addEventListener("click", e => { const t = e.target.closest("td.val"); if (t) history(+t.dataset.c, t.dataset.k); });
-$("opsp").addEventListener("click", e => { const t = e.target.closest("li[data-i]"); if (t) select(+t.dataset.i, true); });
-$("rawbin").addEventListener("change", e => { rawBinaries = e.target.checked; header(); opsList(); opsMark(); draw(); detail(); stateTable(); });
-$("empty").addEventListener("change", e => { emptySteps = e.target.checked; relayout(); });
+}, {signal});
+statep.addEventListener("click", e => { const t = e.target.closest("td.val"); if (t) history(+t.dataset.c, t.dataset.k); }, {signal});
+$("opsp").addEventListener("click", e => { const t = e.target.closest("li[data-i]"); if (t) select(+t.dataset.i, true); }, {signal});
+$("rawbin").addEventListener("change", e => { rawBinaries = e.target.checked; header(); opsList(); opsMark(); draw(); detail(); stateTable(); }, {signal});
+$("empty").addEventListener("change", e => { emptySteps = e.target.checked; relayout(); }, {signal});
 $("prevop").onclick = () => op(-1);
 $("nextop").onclick = () => op(1);
 $("prev").onclick = () => action(-1);
@@ -864,10 +963,10 @@ function home() {
 }
 $("home").onclick = home;
 $("title").onclick = home;
-$("title").title = "Show the overview";
+$("title").title = "Overview (Esc)";
 $("first").onclick = () => select(vis[0], true);
 $("last").onclick = () => select(vis[vis.length - 1], true);
-$("find").addEventListener("keydown", e => { if (e.key === "Enter") find(e.shiftKey ? -1 : 1); });
+$("find").addEventListener("keydown", e => { if (e.key === "Enter") find(e.shiftKey ? -1 : 1); }, {signal});
 document.addEventListener("keydown", e => {
   if (e.target === $("find") || e.target.tagName === "INPUT") return;
   if (e.key === "ArrowDown" || e.key === "j") { move(1); e.preventDefault(); }
@@ -877,9 +976,11 @@ document.addEventListener("keydown", e => {
   else if (e.key === "}") op(1);
   else if (e.key === "{") op(-1);
   else if (e.key === "Escape") { if (pick.hidden) home(); else pick.hidden = true; }
-});
+}, {signal});
 
-facts(); layout(); picker(); opsList(); draw(); detail(); stateTable();
+facts(); layout(); picker(); opsList(); draw();
+detail(); stateTable();
+
 
 // The menu of a binary in the detail panel. It opens when the pointer is over the binary, and closes
 // when the pointer has left both the binary and the menu for 300 ms.
@@ -896,16 +997,16 @@ facts(); layout(); picker(); opsList(); draw(); detail(); stateTable();
     erl = t.dataset.erl;
     const cut = erl.endsWith(",...>>");
     $("binfull").textContent = rawBinaries ? erl : bins(erl, true);
-    $("binnote").textContent = cut ? "Erlang printed only the start of this binary." : "";
+    $("binnote").textContent = cut ? "Truncated: Erlang printed only the start." : "";
     menu.style.display = "block";
     const r = t.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
     menu.style.left = Math.max(4, Math.min(r.left, innerWidth - w - 4)) + "px";
     menu.style.top = (r.bottom + 4 + h < innerHeight ? r.bottom + 4 : Math.max(4, r.top - h - 4)) + "px";
-  });
-  side.addEventListener("mouseout", e => { if (e.target.closest("span.bin")) hideSoon(); });
-  menu.addEventListener("mouseenter", keep);
-  menu.addEventListener("mouseleave", hideSoon);
-  side.addEventListener("scroll", () => { menu.style.display = "none"; }, true);
+  }, {signal});
+  side.addEventListener("mouseout", e => { if (e.target.closest("span.bin")) hideSoon(); }, {signal});
+  menu.addEventListener("mouseenter", keep, {signal});
+  menu.addEventListener("mouseleave", hideSoon, {signal});
+  side.addEventListener("scroll", () => { menu.style.display = "none"; }, {capture: true, signal});
   const copy = (text, button) => {
     const done = ok => { const old = button.textContent; button.textContent = ok ? "Copied" : "Copy failed"; setTimeout(() => { button.textContent = old; }, 1200); };
     const fallback = () => {
@@ -919,9 +1020,57 @@ facts(); layout(); picker(); opsList(); draw(); detail(); stateTable();
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done(true), fallback);
     else fallback();
   };
-  $("copyerl").addEventListener("click", e => copy(erl, e.currentTarget));
-  $("copyhex").addEventListener("click", e => copy(hexOf(erl), e.currentTarget));
+  $("copyerl").addEventListener("click", e => copy(erl, e.currentTarget), {signal});
+  $("copyhex").addEventListener("click", e => copy(hexOf(erl), e.currentTarget), {signal});
 }
+}
+// The handles between the panes. The handle left of the side panel sets the width of the side panel,
+// or its height when the window is narrow and the side panel is below the diagram. The handle above
+// the state table sets the height of the state table. The page keeps the sizes where the browser
+// allows storage.
+{
+  const KEY = "eta.explore.panes";
+  const side = document.getElementById("side"), statep = document.getElementById("statep");
+  const main = document.getElementById("main");
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (err) { return {}; } };
+  const save = sizes => { try { localStorage.setItem(KEY, JSON.stringify(sizes)); } catch (err) { /* no storage */ } };
+  const sizes = load();
+  const apply = () => {
+    const narrow = getComputedStyle(main).flexDirection === "column";
+    side.style.width = !narrow && sizes.side ? sizes.side + "px" : "";
+    side.style.height = narrow && sizes.sideH ? sizes.sideH + "px" : "";
+    statep.style.height = sizes.state ? sizes.state + "px" : "";
+  };
+  apply();
+  const drag = (handle, onMove) => {
+    handle.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add("drag");
+      const move = ev => { onMove(ev); apply(); window.dispatchEvent(new Event("resize")); };
+      const up = () => {
+        handle.classList.remove("drag");
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        save(sizes);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+    });
+  };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  drag(document.getElementById("hsplit"), ev => {
+    const r = main.getBoundingClientRect();
+    if (getComputedStyle(main).flexDirection === "column") sizes.sideH = clamp(r.bottom - ev.clientY, 80, r.height - 80);
+    else sizes.side = clamp(r.right - ev.clientX, 200, r.width - 200);
+  });
+  drag(document.getElementById("vsplit"), ev => {
+    const r = document.getElementById("left").getBoundingClientRect();
+    sizes.state = clamp(r.bottom - ev.clientY, 60, r.height - 80);
+  });
+  window.addEventListener("resize", apply);
+}
+boot(JSON.parse(document.getElementById("data").textContent));
 </script>
 </body>
 </html>

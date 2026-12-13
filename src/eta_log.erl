@@ -110,9 +110,14 @@ would be a different failure from the one you set out to investigate.
     trace/1,
     running/0,
     stop/0,
+    release/0,
     label/1,
     self_labels/0,
     log/1,
+    log/2,
+    stopped/2,
+    src/1,
+    where/1,
     messages/0,
     message/1,
     fired/1,
@@ -152,7 +157,8 @@ would be a different failure from the one you set out to investigate.
     name := binary(),
     what := term(),
     step := non_neg_integer() | undefined,
-    simulated := boolean()
+    simulated := boolean(),
+    src := {module(), non_neg_integer()} | undefined
 }.
 
 %% ---------------------------------------------------------------------------
@@ -221,6 +227,21 @@ when this is false.
 -spec running() -> boolean().
 running() ->
     ets:info(?TAB, name) =/= undefined.
+
+-if(?DOCATTRS).
+-doc """
+Discards the collected log if the calling process owns the log. A run leaves
+the log owned by the process that called `eta_run:run/2`. A run in another
+process can start only after that process stops the log. `eta_replay` calls
+this function for its caller. Returns `ok`.
+""".
+-endif.
+-spec release() -> ok.
+release() ->
+    case ets:info(?TAB, owner) =:= self() of
+        true -> stop();
+        false -> ok
+    end.
 
 -if(?DOCATTRS).
 -doc "Discards the collected log. Safe to call when nothing is running.".
@@ -344,6 +365,125 @@ log(What) ->
 
 -if(?DOCATTRS).
 -doc """
+Records `What` as `log/1` does, with the module and line of the call. The
+macro `?ETA_LOG` calls this function. The location is kept only when
+`messages/0` is `true`. See `src/1`.
+""".
+-endif.
+-spec log(term(), {module(), non_neg_integer()}) -> non_neg_integer().
+log(What, Where) ->
+    Seq = log(What),
+    ok = keep_src(Seq, Where),
+    Seq.
+
+-if(?DOCATTRS).
+-doc """
+Records where the process `Pid` stopped after the step that the entry `Seq`
+opened: the innermost frame of its stack that is in neither eta nor an OTP
+behaviour module. `eta_run` calls this function after each step, in a run
+that records messages. A process that waits inside an OTP behaviour, such as a
+`gen_server` between calls, has no such frame, and the step has no location.
+""".
+-endif.
+-spec stopped(non_neg_integer(), pid()) -> ok.
+stopped(Seq, Pid) ->
+    case messages() of
+        true -> keep_src(Seq, first_frame(stack(Pid)));
+        false -> ok
+    end.
+
+-if(?DOCATTRS).
+-doc """
+The module and line of the entry `Seq`, or `undefined`. A message has the
+location of the call that sent it. A log line has the location of its
+`?ETA_LOG`. A step has the location where its process stopped. See
+`stopped/2`.
+""".
+-endif.
+-spec src(non_neg_integer()) -> {module(), non_neg_integer()} | undefined.
+src(Seq) ->
+    try ets:lookup(?TAB, {'$src', Seq}) of
+        [{_, Where}] -> Where;
+        [] -> undefined
+    catch
+        error:badarg -> undefined
+    end.
+
+-if(?DOCATTRS).
+-doc """
+The module and line where the process `Pid` is now: the innermost frame of its
+stack that is in neither eta nor an OTP behaviour module, or `undefined`. See
+`stopped/2`. `eta:where/1` calls this function.
+""".
+-endif.
+-spec where(pid()) -> {module(), non_neg_integer()} | undefined.
+where(Pid) ->
+    first_frame(stack(Pid)).
+
+keep_src(Seq, {Mod, Line}) when Seq > 0, is_atom(Mod), is_integer(Line) ->
+    case messages() of
+        true ->
+            true = ets:insert(?TAB, {{'$src', Seq}, {Mod, Line}}),
+            ok;
+        false ->
+            ok
+    end;
+keep_src(_Seq, _Where) ->
+    ok.
+
+stack(Pid) when Pid =:= self() ->
+    {current_stacktrace, Stack} = erlang:process_info(self(), current_stacktrace),
+    Stack;
+stack(Pid) ->
+    case erlang:process_info(Pid, current_stacktrace) of
+        {current_stacktrace, Stack} -> Stack;
+        undefined -> []
+    end.
+
+%% The innermost frame in the code of the system: the first frame whose module
+%% is in neither eta nor an OTP module that runs a behaviour or a send.
+first_frame([]) ->
+    undefined;
+first_frame([{Mod, _Fun, _Arity, Location} | Rest]) ->
+    case skip(Mod) of
+        true -> first_frame(Rest);
+        false -> {Mod, proplists:get_value(line, Location, 0)}
+    end.
+
+-define(OTP_SKIP, [
+    erlang, gen, gen_server, gen_statem, gen_event, gen_fsm, proc_lib, supervisor, timer, io, io_lib
+]).
+
+%% A module is skipped if it is in the list above, if it is an Elixir module of
+%% eta, or if its source file is in the directory of the source of this module.
+%% The answer is kept in the log table, so each module is checked once a run.
+skip(Mod) ->
+    try ets:lookup(?TAB, {'$skip', Mod}) of
+        [{_, Skip}] ->
+            Skip;
+        [] ->
+            Skip = decide_skip(Mod),
+            true = ets:insert(?TAB, {{'$skip', Mod}, Skip}),
+            Skip
+    catch
+        error:badarg -> decide_skip(Mod)
+    end.
+
+decide_skip(Mod) ->
+    lists:member(Mod, ?OTP_SKIP) orelse
+        lists:prefix("Elixir.Eta.", atom_to_list(Mod)) orelse
+        (source_dir(Mod) =/= undefined andalso source_dir(Mod) =:= source_dir(?MODULE)).
+
+source_dir(Mod) ->
+    try proplists:get_value(source, Mod:module_info(compile)) of
+        undefined -> undefined;
+        Source -> filename:dirname(Source)
+    catch
+        _:_ -> undefined
+    end.
+
+-if(?DOCATTRS).
+-doc """
 Whether the log records each message and each timer. `trace(messages)` turns the
 recording on, and the option `log => messages` of `eta_run` calls it.
 
@@ -380,8 +520,12 @@ A delayed message arrives when its timer fires. See `fired/1`.
 -spec message(map()) -> non_neg_integer().
 message(Info) ->
     case messages() of
-        true -> log({message, Info});
-        false -> 0
+        true ->
+            Seq = log({message, Info}),
+            ok = keep_src(Seq, first_frame(stack(self()))),
+            Seq;
+        false ->
+            0
     end.
 
 -if(?DOCATTRS).
@@ -607,7 +751,8 @@ profile() ->
                     name => name(Label, What, Labels),
                     what => What,
                     step => Step1,
-                    simulated => Sim1
+                    simulated => Sim1,
+                    src => src(Seq)
                 },
                 {[Entry | Acc], Step1, Sim1}
             end,

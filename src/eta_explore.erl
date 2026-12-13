@@ -64,6 +64,22 @@ callbacks `c:eta_harness:describe/1` and `c:eta_harness:describe_op/1`.
 of the workload, and a sentence for each operation in place of its term.
 `recording/1` does not know the harness and gives no descriptions.
 
+## Source locations
+
+A row can have a source location: a module and a line.
+
+| Row | Location |
+|---|---|
+| message | The call that sent the message. |
+| log | The `?ETA_LOG` call. |
+| step | The line where the process stopped after the step. A process that waits inside an OTP behaviour, such as a `gen_server` between calls, has no location. |
+
+The location is the innermost frame of the stack that is in neither eta nor an
+OTP behaviour module. See `eta_log:src/1`. The recording keeps the source
+lines around each location, read from the path in the compile information of
+the module. The page shows the file, the line and those source lines in the
+detail of the row.
+
 ## Records
 
 The page prints a tuple as a record, such as `#lease{holder = n1, until = 40}`,
@@ -136,7 +152,7 @@ its initial call, if the process was alive at the end of the run.
 -endif.
 
 -export([record/3, recording/1, recording/3, focus/2, html/1, write/2]).
--export([label/3]).
+-export([label/3, data/1, record_defs/1]).
 
 -export_type([recording/0]).
 
@@ -150,7 +166,8 @@ its initial call, if the process was alive at the end of the run.
 -type recording() :: #{
     meta := map(),
     cols := [map()],
-    rows := [map()]
+    rows := [map()],
+    src => map()
 }.
 
 -if(?DOCATTRS).
@@ -213,8 +230,61 @@ build(Mod, Opts, Result) ->
         ],
         rows => describe_ops(
             Mod, with_created(rows(Entries, Index, ByPid), op_created(Result, Index))
-        )
+        ),
+        src => sources([Where || #{src := Where = {_, _}} <- Entries])
     }.
+
+%% The source lines around each location that a row refers to, by module. A
+%% page shows them in the detail of the row. Only those lines are kept, so a
+%% page stays small. A module whose source file cannot be read has a name and no
+%% lines.
+-define(CONTEXT, 3).
+
+sources(Locations) ->
+    ByMod = maps:groups_from_list(fun({Mod, _}) -> Mod end, fun({_, Line}) -> Line end, Locations),
+    maps:from_list([
+        {atom_to_binary(Mod), source(Mod, lists:usort(Lines))}
+     || {Mod, Lines} <- maps:to_list(ByMod)
+    ]).
+
+source(Mod, Lines) ->
+    Path = source_path(Mod),
+    Text =
+        case Path of
+            undefined -> [];
+            _ -> read_lines(Path)
+        end,
+    Count = length(Text),
+    Wanted = lists:usort([
+        N
+     || L <- Lines, N <- lists:seq(L - ?CONTEXT, L + ?CONTEXT), N >= 1, N =< Count
+    ]),
+    Numbered = maps:from_list(lists:zip(lists:seq(1, Count), Text)),
+    #{
+        file => file_name(Mod, Path),
+        path => path_text(Path),
+        lines => maps:from_list([{integer_to_binary(N), maps:get(N, Numbered)} || N <- Wanted])
+    }.
+
+source_path(Mod) ->
+    try proplists:get_value(source, Mod:module_info(compile)) of
+        undefined -> undefined;
+        Source -> Source
+    catch
+        _:_ -> undefined
+    end.
+
+read_lines(Path) ->
+    case file:read_file(Path) of
+        {ok, Bin} -> binary:split(Bin, [<<"\r\n">>, <<"\n">>], [global]);
+        {error, _} -> []
+    end.
+
+file_name(Mod, undefined) -> <<(atom_to_binary(Mod))/binary, ".erl">>;
+file_name(_Mod, Path) -> unicode:characters_to_binary(filename:basename(Path)).
+
+path_text(undefined) -> null;
+path_text(Path) -> unicode:characters_to_binary(Path).
 
 %% The description of the workload, or `null`. See `c:eta_harness:describe/1`.
 workload(Mod, Config) ->
@@ -377,7 +447,11 @@ rows([], _Stepped, _Ctx, Rows) ->
     lists:reverse(Rows);
 rows([Entry = #{seq := Seq} | Rest], Stepped0, Ctx, Rows) ->
     {Row, Stepped} = row(Entry, Stepped0, Ctx),
-    rows(Rest, Stepped, Ctx, [Row#{q => Seq} | Rows]).
+    rows(Rest, Stepped, Ctx, [with_src(Row#{q => Seq}, Entry) | Rows]).
+
+%% `x` is the location of the row: the module, as a key of `src`, and the line.
+with_src(Row, #{src := {Mod, Line}}) -> Row#{x => [atom_to_binary(Mod), Line]};
+with_src(Row, _Entry) -> Row.
 
 row(#{label := ?DRIVER, what := {step, Id}}, _Stepped, #{index := Index}) ->
     Col = maps:get(Id, Index, 0),
@@ -515,7 +589,11 @@ print(Term) ->
 %% The record definitions of the modules, as a map from {Name, number of fields}
 %% to the field names. io_lib_pretty asks for a record by its number of fields. `loaded` means every loaded module outside the OTP library directory. A
 %% name and arity that two modules define with different fields is left out,
-%% because a tuple of that shape cannot be named.
+%% because a tuple of that shape cannot be named. `eta' prints with them too.
+-if(?DOCATTRS).
+-doc false.
+-endif.
+-spec record_defs(none | loaded | [module()]) -> #{{atom(), non_neg_integer()} => [atom()]}.
 record_defs(none) ->
     #{};
 record_defs(loaded) ->
@@ -565,6 +643,14 @@ html(Recording) ->
 -spec write(file:name_all(), recording()) -> ok | {error, file:posix()}.
 write(File, Recording) ->
     file:write_file(File, html(Recording)).
+
+%% The JSON text that the page reads.
+-if(?DOCATTRS).
+-doc false.
+-endif.
+-spec data(recording()) -> binary().
+data(Recording) ->
+    iolist_to_binary(json(Recording)).
 
 %% The data is inside a `script` element, so `<` is written as an escape. The
 %% text `</script>` can then not occur in the data.

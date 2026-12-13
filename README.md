@@ -28,9 +28,19 @@ This all happens at test time; the code that gets deployed to prod is untouched.
 - **Explains failures.** A trace says which process ran, not what it did.
   `eta_log` records both on one timeline, with your processes named, so a
   counterexample reads as a story instead of a column of integers.
-- **Shows a run as a page.** `eta_explore` replays a trace and writes one HTML
-  file. The file shows each process as a column, and each step, message and
-  timer as a row.
+- **Renders to an interactive HTML file.** `eta_explore` replays a trace and
+  writes one HTML file. Each process is a column. Each step, message, timer and
+  state change is a row. The file opens in a browser without a server.
+- **Shows where each event comes from.** In the HTML file, a message, a log
+  line and a step have the file and line of the code that produced them, with
+  the source lines around it.
+- **Steps through a replay in the shell.** `eta:replay/3` pauses a replay before
+  each trace entry. `eta:step()` and `eta:next_op()` move it forward, and
+  `eta:i()`, `eta:state/1` and `eta:where/1` inspect the paused system.
+- **Releases a paused system.** `eta:release()` ends the simulation at the
+  current entry. The clock switches to real time, and the pending timers become
+  Erlang timers. The system then runs without the harness, and an operator can
+  call the system's own API.
 - **Reads frozen state.** `eta_observe` gets a suspended process's state out
   without asking it anything, which is the only way an invariant can inspect a
   system the scheduler has stopped.
@@ -124,6 +134,76 @@ To run many seeds, use `eta_run:sweep/3`. The sweep stops at the first seed that
     eta_run:sweep(my_harness, lists:seq(1, 200), #{max_ops => 25, preload => [my_app]}).
 ```
 
+### Inspecting a run
+
+For a failing run, inspect the shrunk trace. Write a page for the trace:
+
+```erlang
+{ok, Rec} = eta_explore:record(my_harness, Minimal, #{seed => 7, max_ops => 25, preload => [my_app]}),
+ok = eta_explore:write("run.html", Rec).
+```
+
+The options must be the options of the run and of the shrink.
+
+#### Example: a healthy run and a violation
+
+The two-phase commit example in `test/support` has a planted bug. Two pages of
+one transaction, one healthy and one with the bug, show how a violation differs
+from a healthy run.
+
+Start a shell at the root of this repository:
+
+```bash
+rebar3 shell
+```
+
+Compile the example, then record and write both runs:
+
+```erlang
+[{ok, _} = c("test/support/" ++ M, [{d, 'DST'}, {outdir, "_build"}])
+ || M <- ["eta_2pc", "eta_2pc_coordinator", "eta_2pc_participant", "eta_2pc_lazy"]],
+Happy = #{seed => 1, max_ops => 1, net => true, config => #{plan => [yes, yes, yes]}, preload => [eta]},
+#{outcome := ok, trace := HappyTrace} = eta_run:run(eta_2pc, Happy),
+{ok, HappyRec} = eta_explore:record(eta_2pc, HappyTrace, Happy),
+ok = eta_explore:write("happy.html", HappyRec),
+Bug = #{seed => 3, max_ops => 1, net => true,
+        config => #{mode => first_vote_wins, plan => [yes, no, yes]}, preload => [eta]},
+#{outcome := {violation, _}, trace := BugTrace} = eta_run:run(eta_2pc, Bug),
+{ok, BugRec} = eta_explore:record(eta_2pc, BugTrace, Bug),
+ok = eta_explore:write("violation.html", BugRec).
+```
+
+The options of the two runs:
+
+| Option | Healthy run | Violation |
+|---|---|---|
+| `plan` | All 3 participants vote yes. | Participant 2 votes no. |
+| `mode` | `correct` (the default): the coordinator waits for all votes. | `first_vote_wins`, the planted bug: the coordinator decides on the first vote that arrives. |
+| `seed` | 1 | 3. With this seed, a yes vote arrives before the no vote. |
+| `net => true` | Starts `eta_net` with no faults. The page shows only messages that pass through `eta_net`. | The same |
+| `{d, 'DST'}` | Turns on `eta_transform` and the `?ETA_LOG` macros in the example. | The same |
+
+Open both files in a browser and compare them:
+
+1. **The operation.** The operations list gives the workload of each run:
+   "Transaction 1: all participants vote yes", and "Transaction 1: participant
+   2 votes no".
+2. **The coordinator's step after the votes.** In the healthy run, the
+   coordinator logs `vote_received` 3 times, then `{decided,1,commit}`. In the
+   violation, it logs one `vote_received` from participant 3, then
+   `{decided,1,commit}`, then `late_vote` for participants 2 and 1. The `no` vote
+   arrives after the decision and is ignored.
+3. **The source.** Select the `decision` message or the `decided` log line. The
+   detail shows `eta_2pc_coordinator.erl` and the line that decides.
+4. **The outcome.** The violation page shows `violation` in the top bar. The last
+   row shows the invariant that failed: the participants disagreed about the
+   transaction.
+
+![The violation page with the late no vote of participant 2 selected](assets/explore.png)
+
+[Inspecting a run](docs/08-inspecting-a-run.md) describes the page, the `eta`
+functions for the shell and the release of a paused system.
+
 ### Prompting an LLM
 
 Modern LLMs are effective at building the DST harness and interpretting the results. An initial prompt like the one below has been shown to yield high quality findings for projects that are conducive to deterministic testing, such as implementations of Raft distributed consensus. All findings should be independently confirmed.
@@ -167,6 +247,8 @@ other. Put findings in dst/FINDINGS.md
    explains itself.
 7. [A journey through DST, in Elixir](docs/07-a-journey-through-dst-elixir.md).
    The same walkthrough with the register built in Elixir.
+8. [Inspecting a run](docs/08-inspecting-a-run.md). The HTML page of a run,
+   the `eta` functions for the shell, and the release of a paused system.
 
 [docs/design.md](docs/design.md) describes the design of eta for people who
 change eta: the components, the reason for each significant decision, the

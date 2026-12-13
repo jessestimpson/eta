@@ -214,7 +214,10 @@ defmodule EtaExploreTest do
   test "a record with one field that holds a record is labelled by both records" do
     defs = %{{:envelope, 2} => [:to, :body], {:vote, 1} => [:yes], {:pair, 2} => [:left, :right]}
     assert @explore.label(:envelope, {:envelope, :n2, {:vote, true}}, defs) == "envelope: vote"
-    assert @explore.label(:envelope, {:"$gen_cast", {:envelope, :n2, {:vote, true}}}, defs) == "envelope: vote"
+
+    assert @explore.label(:envelope, {:"$gen_cast", {:envelope, :n2, {:vote, true}}}, defs) ==
+             "envelope: vote"
+
     assert @explore.label(:pair, {:pair, {:vote, true}, {:vote, false}}, defs) == "pair"
     assert @explore.label(:vote, {:vote, true}, defs) == "vote"
     assert @explore.label(:envelope, {:envelope, :n2, {:vote, true}}, %{}) == "envelope"
@@ -234,6 +237,75 @@ defmodule EtaExploreTest do
                Enum.find_index(names, &(&1 == "coordinator")),
                Enum.find_index(names, &(&1 == "participant-2"))
              ]
+  end
+
+  describe "source locations" do
+    defp line_of(mod, text) do
+      path = to_string(:proplists.get_value(:source, mod.module_info(:compile)))
+
+      path
+      |> File.read!()
+      |> String.split("\n")
+      |> Enum.find_index(&String.contains?(&1, text))
+      |> Kernel.+(1)
+    end
+
+    defp recorded do
+      @explore.recording(@run.run(@sut, Map.put(@opts, :log, :messages)))
+    end
+
+    test "a log row has the module and the line of its ?ETA_LOG" do
+      recording = recorded()
+
+      row =
+        Enum.find(recording.rows, &(&1.k == :l and String.starts_with?(&1.t, "{prepare_sent,")))
+
+      assert row.x == [
+               "eta_2pc_coordinator",
+               line_of(:eta_2pc_coordinator, "?ETA_LOG({prepare_sent")
+             ]
+    end
+
+    test "a message row has the module and the line of the call that sent it" do
+      recording = recorded()
+      row = Enum.find(recording.rows, &(&1.k == :m and &1.g == "prepare"))
+      [mod, line] = row.x
+      path = recording.src[mod].path
+      text = path |> File.read!() |> String.split("\n") |> Enum.at(line - 1)
+
+      assert mod == "eta_2pc_coordinator"
+      assert text =~ "gen_server:cast"
+    end
+
+    test "the recording keeps the source lines around each location" do
+      recording = recorded()
+      located = for %{x: [mod, line]} <- recording.rows, do: {mod, line}
+
+      assert located != []
+
+      for {mod, line} <- located do
+        source = recording.src[mod]
+        assert source.file == mod <> ".erl"
+        assert Map.has_key?(source.lines, Integer.to_string(line))
+        assert Map.has_key?(source.lines, Integer.to_string(max(line - 3, 1)))
+      end
+    end
+
+    test "a step of a process that waits inside a gen_server has no location" do
+      recording = recorded()
+      coordinator = Enum.find_index(recording.cols, &(&1.name == "coordinator"))
+      steps = for %{k: :s, p: ^coordinator} = row <- recording.rows, do: row
+
+      assert steps != []
+      assert Enum.all?(steps, &(not Map.has_key?(&1, :x)))
+    end
+
+    test "the log keeps no location without the recording of messages" do
+      _ = @run.run(@sut, Map.put(@opts, :log, true))
+
+      assert :eta_log.events() != []
+      assert Enum.all?(:eta_log.events(), fn {seq, _, _} -> :eta_log.src(seq) == :undefined end)
+    end
   end
 
   test "recording/1 raises for a run without the recording of messages" do

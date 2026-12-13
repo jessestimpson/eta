@@ -64,6 +64,12 @@ concurrently in the same node.
     running/0
 ]).
 
+%% Real time, after a run hands the system to the real scheduler. See `realtime/0`.
+-export([
+    realtime/0,
+    realtime_running/0
+]).
+
 %% Clock reads — the erlang/3 counterparts eta_transform rewrites to.
 -export([
     monotonic_time/0,
@@ -251,6 +257,70 @@ running() ->
     ets:info(?STATE, name) =/= undefined.
 
 %% ---------------------------------------------------------------------------
+%% Real time
+%% ---------------------------------------------------------------------------
+
+-if(?DOCATTRS).
+-doc """
+Switches the running clock from simulated time to real time. Returns the number
+of pending timers that it converted.
+
+After the switch:
+
+- The clock continues from its current value at the speed of the real clock.
+  `now_ms/0`, `monotonic_time/1` and `system_time/1` read the simulated value at
+  the switch plus the real time that has passed since the switch.
+- Each pending timer becomes an `erlang` timer for the time that it had left.
+  A timer that the fault policy had dropped is not converted. A message that
+  `eta_net` had delayed is such a timer, so the message still arrives.
+- A new timer is an `erlang` timer. The fault policy no longer applies.
+- `cancel_timer/1` and `read_timer/1` work on a converted timer and on a new
+  timer.
+- `advance/1`, `advance_to_next/0` and `next_deadline/0` have no effect, because
+  the wheel is empty.
+
+`eta_run:replay/3` calls this function when a paused replay hands the system to
+the real scheduler. Call it while every process of the system is suspended, so
+that no process sets a timer during the conversion.
+""".
+-endif.
+-spec realtime() -> non_neg_integer().
+realtime() ->
+    SimMs = now_ms(),
+    Timers = ets:tab2list(?TIMERS),
+    true = ets:delete_all_objects(?TIMERS),
+    true = ets:insert(?STATE, {clock, {real, SimMs, erlang:monotonic_time(millisecond)}}),
+    lists:sum([convert(SimMs, Timer) || Timer <- Timers]).
+
+%% Arms an `erlang` timer for the time that a timer of the wheel had left, and
+%% keeps the old ref so that `cancel_timer/1` finds the new timer. Returns 1 for a
+%% converted timer and 0 for a dropped timer.
+convert(_SimMs, {_Key, Ref, _Dest, _Msg, _Kind, true}) ->
+    true = ets:delete(?REFS, Ref),
+    0;
+convert(SimMs, {{Deadline, _Seq}, Ref, Dest, Msg, Kind, false}) ->
+    Payload =
+        case Kind of
+            send -> Msg;
+            timeout -> {timeout, Ref, Msg}
+        end,
+    RealRef = erlang:send_after(max(0, Deadline - SimMs), Dest, Payload),
+    true = ets:insert(?REFS, {Ref, {real, RealRef}}),
+    1.
+
+-if(?DOCATTRS).
+-doc "Whether a clock runs in real time. See `realtime/0`.".
+-endif.
+-spec realtime_running() -> boolean().
+realtime_running() ->
+    try ets:lookup_element(?STATE, clock, 2) of
+        {real, _, _} -> true;
+        _ -> false
+    catch
+        error:badarg -> false
+    end.
+
+%% ---------------------------------------------------------------------------
 %% Clock reads
 %% ---------------------------------------------------------------------------
 
@@ -259,7 +329,10 @@ running() ->
 -endif.
 -spec now_ms() -> integer().
 now_ms() ->
-    ets:lookup_element(?STATE, clock, 2).
+    case ets:lookup_element(?STATE, clock, 2) of
+        Ms when is_integer(Ms) -> Ms;
+        {real, SimMs, RealMs} -> SimMs + erlang:monotonic_time(millisecond) - RealMs
+    end.
 
 -spec monotonic_time() -> integer().
 monotonic_time() ->
@@ -346,11 +419,22 @@ cancel_timer(Ref) ->
         true ->
             case ets:take(?REFS, Ref) of
                 [] ->
-                    false;
+                    real_or_false(erlang:cancel_timer(Ref));
+                [{Ref, {real, RealRef}}] ->
+                    erlang:cancel_timer(RealRef);
                 [{Ref, Key = {Deadline, _Seq}}] ->
                     ets:delete(?TIMERS, Key),
                     max(0, Deadline - now_ms())
             end
+    end.
+
+%% A ref that the wheel does not hold is an `erlang` timer in real time. In
+%% simulated time the ref is a timer that has fired, and `erlang` answers `false`
+%% for it.
+real_or_false(Answer) ->
+    case realtime_running() of
+        true -> Answer;
+        false -> false
     end.
 
 -spec cancel_timer(reference(), list()) -> non_neg_integer() | false | ok.
@@ -380,7 +464,8 @@ read_timer(Ref) ->
             erlang:read_timer(Ref);
         true ->
             case ets:lookup(?REFS, Ref) of
-                [] -> false;
+                [] -> real_or_false(erlang:read_timer(Ref));
+                [{Ref, {real, RealRef}}] -> erlang:read_timer(RealRef);
                 [{Ref, {Deadline, _Seq}}] -> max(0, Deadline - now_ms())
             end
     end.
@@ -401,6 +486,16 @@ insert_timer(Time, Dest, Msg, Kind) ->
 -spec insert_timer(non_neg_integer(), pid() | atom(), term(), send | timeout, faultable | exempt) ->
     reference().
 insert_timer(Time, Dest, Msg, Kind, Fault) ->
+    case realtime_running() of
+        true -> real_timer(Time, Dest, Msg, Kind);
+        false -> sim_timer(Time, Dest, Msg, Kind, Fault)
+    end.
+
+%% In real time a timer is an `erlang` timer, with no faults.
+real_timer(Time, Dest, Msg, send) -> erlang:send_after(Time, Dest, Msg);
+real_timer(Time, Dest, Msg, timeout) -> erlang:start_timer(Time, Dest, Msg).
+
+sim_timer(Time, Dest, Msg, Kind, Fault) ->
     Ref = make_ref(),
     Seq = ets:update_counter(?STATE, seq, 1),
     Deadline = now_ms() + skew(Time),

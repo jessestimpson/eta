@@ -11,7 +11,7 @@
 %% nothing, so this module could ship with its instrumentation intact.
 -include_lib("eta/include/eta.hrl").
 
--export([start_link/3]).
+-export([start_link/3, run_tx/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 %% Long enough that it never fires by accident, short enough to be interesting —
@@ -20,6 +20,12 @@
 
 start_link(Tab, Participants, Mode) ->
     gen_server:start_link(?MODULE, {Tab, Participants, Mode}, []).
+
+%% Runs one transaction and returns its decision. The call is in this module, not
+%% in `eta_2pc', because only a module that includes `eta.hrl' has its calls
+%% rewritten to `eta_net', and only those calls appear in `eta_log'.
+run_tx(Coordinator, TxId) ->
+    gen_server:call(Coordinator, {run_tx, TxId}, infinity).
 
 init({Tab, Participants, Mode}) ->
     ok = ?ETA_LABEL(coordinator),
@@ -37,10 +43,13 @@ handle_call({run_tx, TxId}, From, St) ->
 handle_cast({vote, TxId, Index, Vote}, St = #{pending := Pending}) ->
     case maps:find(TxId, Pending) of
         %% Already decided: a late vote, which `first_vote_wins` produces by
-        %% construction. Dropping it is correct in both modes.
+        %% construction. Dropping it is correct in both modes. The log line
+        %% shows on the page that the vote arrived after the decision.
         error ->
+            _ = ?ETA_LOG({late_vote, TxId, Index, Vote}),
             {noreply, St};
         {ok, Tx} ->
+            _ = ?ETA_LOG({vote_received, TxId, Index, Vote}),
             on_vote(TxId, Index, Vote, Tx, St)
     end;
 handle_cast(_Msg, St) ->

@@ -38,7 +38,7 @@
   page lists the operations of the run. For a process that publishes its state
   with `eta_observe`, the page shows the state after each row, and lists every
   change of a key. `eta_explore:focus/2` names the processes whose columns the
-  page shows first. The page shows no source code. With the new value
+  page shows first. With the new value
   `messages` of the run option `log`, `eta_log` records each message that
   `eta_net` routes, each timer that fires and each change of a published
   state. The new run option `log_view` takes a function that reduces a
@@ -48,6 +48,24 @@
   tuple that matches a record definition as that record, with the field names.
   A message that is a record with one field that holds another record has a
   label that names both records, such as `envelope: vote`.
+- Source locations. In a run with `log => messages`, `eta_log` records a
+  module and a line for each message (the call that sent it), each `?ETA_LOG`
+  call and each step (where the process stopped). `?ETA_LOG` now calls the new
+  `eta_log:log/2` with `{?MODULE, ?LINE}`. The page of `eta_explore` shows the
+  file, the line and the source lines around it, coloured for Erlang and
+  Elixir, in the detail of a row.
+- The module `eta` has functions for an operator in the Erlang shell.
+  `eta:replay/3` starts a replay that pauses before each trace entry, and
+  `eta:step/0`, `eta:next_op/0`, `eta:to_end/0`, `eta:restart/0`,
+  `eta:goto/1` and `eta:to_row/1` drive it. `eta:i/0,1`, `eta:procs/0`,
+  `eta:state/1`, `eta:mailbox/1`, `eta:stack/1` and `eta:where/1` read the
+  paused system without sending it a message. `eta:export/1,2` writes the page
+  of the current position. `eta_replay` is the controller behind these
+  functions. The new run option `before_entry` of `eta_run:replay/3` pauses a
+  replay before each entry.
+- `eta:release/0` hands a paused system to the real scheduler. The clock
+  switches to real time, and each pending timer becomes an Erlang timer with
+  the time that it had left. `eta:stop/0` stops the released system.
 - `eta_run:sweep/3` runs a list of seeds, stops at the first run that does not
   pass, and shrinks the trace of a violation. With the option `audit`, a run
   that passes its invariants and fails `eta_run:audit/1` does not pass.

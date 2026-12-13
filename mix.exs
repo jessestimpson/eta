@@ -81,6 +81,7 @@ defmodule Eta.MixProject do
         {"docs/05-gotchas.md", [title: "Hazards"]},
         {"docs/06-a-journey-through-dst.md", [title: "A Journey Through DST"]},
         {"docs/07-a-journey-through-dst-elixir.md", [title: "A Journey Through DST, in Elixir"]},
+        {"docs/08-inspecting-a-run.md", [title: "Inspecting a run"]},
         {"docs/design.md", [title: "Design"]}
       ],
       groups_for_extras: [
