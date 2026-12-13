@@ -49,7 +49,7 @@
 -define(ETA_LABEL(Label), eta_log:label(Label)).
 
 %% Record an event, returning its sequence number. See `eta_log`.
--define(ETA_LOG(Event), eta_log:log(Event)).
+-define(ETA_LOG(Event), eta_log:log(Event, {?MODULE, ?LINE})).
 
 -else.
 

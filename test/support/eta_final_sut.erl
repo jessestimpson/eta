@@ -34,7 +34,11 @@
 %% Named, and cleared here rather than in `terminate/1`, because the test reads it
 %% *after* the run has torn itself down.
 init(_Seed, Config) ->
-    catch ets:delete(?TAB),
+    try
+        ets:delete(?TAB)
+    catch
+        _:_ -> ok
+    end,
     Tab = ets:new(?TAB, [public, set, named_table]),
     ets:insert(Tab, {ops, 0}),
     Pid = spawn(fun idle/0),

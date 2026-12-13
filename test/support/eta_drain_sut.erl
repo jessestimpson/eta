@@ -31,5 +31,9 @@ check(#{tab := Tab}) ->
     end.
 
 terminate(#{server := Pid}) ->
-    catch gen_server:stop(Pid),
+    try
+        gen_server:stop(Pid)
+    catch
+        _:_ -> ok
+    end,
     ok.

@@ -1,0 +1,1076 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eta run</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1c1e21; --mut: #667085; --line: #e3e5e8; --band: #f4f5f7;
+  --sel: #dfeaff; --ok: #2563eb; --delay: #b45309; --drop: #dc2626; --dead: #6b7280;
+  --timer: #7c3aed; --log: #047857; --state: #be185d; --bad: #c81e1e; --good: #15803d;
+  --chg: #fff3c4; --op: #0f766e; --opband: #d5f2ee;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c; --fg: #e6e8eb; --mut: #9aa1ab; --line: #2c3036; --band: #1d2025;
+    --sel: #20304f; --ok: #6ea8ff; --delay: #f0a84a; --drop: #ff6b6b; --dead: #8b929c;
+    --timer: #b79cff; --log: #4fd1a5; --state: #f472b6; --bad: #ff7b7b; --good: #5fd38a;
+    --chg: #4a3d10; --op: #5eead4; --opband: #12403b;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--fg); display: flex; flex-direction: column;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#top {
+  display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); position: relative;
+}
+#top h1 { font-size: 14px; margin: 0; cursor: pointer; }
+#top h1:hover { text-decoration: underline; }
+#side table.keys th { width: 46%; white-space: nowrap; color: var(--fg); }
+kbd { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border: 1px solid var(--line);
+  border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--band); }
+#top .fact { color: var(--mut); }
+#top .fact b { color: var(--fg); font-weight: 600; }
+.badge { padding: 1px 8px; border-radius: 10px; font-weight: 600; border: 1px solid currentColor; }
+.badge.ok { color: var(--good); }
+.badge.bad { color: var(--bad); }
+#tools { margin-left: auto; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+button, input[type=search] {
+  font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 5px; padding: 3px 8px;
+}
+button { cursor: pointer; }
+button:hover { background: var(--band); }
+input[type=search] { width: 180px; }
+#pick {
+  position: absolute; right: 12px; top: 100%; z-index: 20; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px; width: 330px;
+  max-height: 60vh; overflow: auto; box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
+}
+#pick[hidden] { display: none; }
+#pick label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 0; }
+#pick .row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+#main { flex: 1; display: flex; min-height: 0; }
+#left { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#view { flex: 1; overflow: auto; position: relative; min-height: 0; }
+#statep { height: 36%; overflow: auto; border-top: 1px solid var(--line); }
+#statep[hidden] { display: none; }
+#statep h2 { font-size: 13px; margin: 0; padding: 6px 10px; position: sticky; left: 0; }
+#statep table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+#statep th, #statep td {
+  border: 1px solid var(--line); padding: 3px 6px; vertical-align: top; text-align: left;
+  font-size: 12px; overflow-wrap: anywhere;
+}
+#statep th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+#statep th.key, #statep td.key { width: 150px; color: var(--mut); }
+#statep td.val { cursor: pointer; }
+#statep td.val:hover { outline: 1px solid var(--ok); outline-offset: -1px; }
+#statep td.chg { background: var(--chg); }
+#statep td .was { color: var(--mut); text-decoration: line-through; display: block; }
+#statep td.none { color: var(--mut); }
+#cols {
+  position: sticky; top: 0; z-index: 5; background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+#corner {
+  position: sticky; left: 0; z-index: 6; background: var(--bg); height: 100%;
+  border-right: 1px solid var(--line); padding: 6px 8px; color: var(--mut); float: left;
+}
+.col {
+  position: absolute; top: 0; text-align: center; padding: 5px 4px 0; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.col .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.col .id { color: var(--mut); font-size: 11px; }
+.col.on .name { color: var(--ok); }
+#body { position: relative; }
+#svg { position: absolute; left: 0; pointer-events: none; }
+#gut {
+  position: sticky; left: 0; z-index: 3; background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+.g {
+  position: absolute; left: 0; right: 0; padding: 0 8px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; cursor: pointer;
+}
+.g { padding-right: 62px !important; }
+.g .n { color: var(--mut); display: inline-block; width: 40px; font-size: 11px; }
+.g .ms { position: absolute; right: 8px; top: 0; color: var(--mut); font-size: 11px; font-weight: 400; }
+.g.in { padding-left: 22px; }
+.g.sel { background: var(--sel); }
+.g.k-s, .g.k-o, .g.k-c, .g.k-f { font-weight: 600; }
+.g .w { color: var(--mut); font-weight: 400; }
+.c-ok { color: var(--ok); } .c-delay { color: var(--delay); } .c-drop { color: var(--drop); }
+.c-dead { color: var(--dead); } .c-timer { color: var(--timer); } .c-log { color: var(--log); }
+.c-state { color: var(--state); }
+.split { flex: none; background: var(--line); touch-action: none; }
+.split.v { width: 4px; cursor: col-resize; }
+.split.h { height: 4px; cursor: row-resize; }
+.split:hover, .split.drag { background: var(--ok); }
+#vsplit:has(+ #statep[hidden]) { display: none; }
+#side { width: 390px; display: flex; flex-direction: column; min-height: 0; }
+#opsp { max-height: 38%; overflow: auto; padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
+#opsp h2 { display: flex; justify-content: space-between; align-items: center; }
+#opsp li { cursor: pointer; padding: 2px 6px !important; border-radius: 4px; }
+#opsp li:hover { background: var(--band); }
+#opsp li.cur { background: var(--opband); }
+#opsp li.run { box-shadow: inset 3px 0 0 var(--op); }
+#opsp li .d { display: block; padding-left: 92px; white-space: normal; }
+#opsp li .term { color: var(--mut); font-size: 11px; }
+#side table.facts { border-collapse: collapse; margin-top: 6px; width: 100%; }
+#side table.facts th, #side table.facts td { border: 1px solid var(--line); padding: 2px 6px; text-align: left; font-size: 12px; vertical-align: top; overflow-wrap: anywhere; }
+#side table.facts th { color: var(--mut); font-weight: 400; width: 40%; }
+#side p.wl { margin: 0 0 6px; }
+#opsp li .span { color: var(--mut); font-size: 11px; display: block; padding-left: 92px; }
+#opsp li .n { color: var(--mut); display: inline-block; width: 92px; font-size: 11px; }
+#detail { flex: 1; overflow: auto; padding: 12px; min-height: 0; }
+.g.k-o { color: var(--op); }
+svg .opband { fill: var(--opband); }
+svg .lane { stroke: var(--op); stroke-width: 4; stroke-linecap: round; opacity: .75; }
+svg .lane.sel { opacity: 1; stroke-width: 6; }
+svg text.lanen { fill: var(--op); font-size: 10px; font-weight: 700; stroke: var(--bg); }
+svg text.op { fill: var(--op); font-weight: 700; font-size: 12px; stroke: var(--opband); }
+#side h2 { font-size: 13px; margin: 0 0 8px; }
+#side h3 { font-size: 12px; margin: 14px 0 4px; color: var(--mut); font-weight: 600; }
+#side dl { display: grid; grid-template-columns: 84px 1fr; gap: 3px 8px; margin: 0; }
+#side dt { color: var(--mut); }
+#side dd { margin: 0; overflow-wrap: anywhere; }
+#side pre {
+  margin: 0; padding: 8px; background: var(--band); border-radius: 5px; white-space: pre-wrap;
+  overflow-wrap: anywhere; font-size: 12px; max-height: 50vh; overflow: auto;
+}
+a { color: var(--ok); cursor: pointer; text-decoration: underline; }
+#side pre.src { white-space: pre; overflow-x: auto; padding: 6px 0; }
+#side pre.src > span { display: block; padding: 0 8px; }
+#side pre.src > span.at { background: var(--chg); }
+#side pre.src .t-k { color: var(--timer); }
+#side pre.src .t-s { color: var(--log); }
+#side pre.src .t-c { color: var(--mut); font-style: italic; }
+#side pre.src .t-a { color: var(--op); }
+#side pre.src .t-v { color: var(--delay); }
+#side pre.src .t-m { color: var(--state); }
+#side pre.src .t-n { color: var(--ok); }
+#side pre.src .t-o { font-weight: 600; }
+#side pre.src i { display: inline-block; min-width: 3.5em; color: var(--mut); font-style: normal; user-select: none; }
+#side pre span.bin { border-bottom: 1px dotted var(--mut); cursor: default; white-space: nowrap; }
+#side pre span.bin:hover { background: var(--sel); }
+#binmenu {
+  position: fixed; z-index: 30; display: none; width: 340px; padding: 8px; font-size: 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+#binmenu pre { margin: 0 0 6px; padding: 6px; background: var(--band); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+#binmenu button { margin-right: 6px; }
+#binmenu .note { color: var(--mut); margin-left: 4px; }
+#side ul { list-style: none; margin: 0; padding: 0; }
+#side li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#side li.wrap pre { margin: 2px 0 4px; }
+#side li.wrap { white-space: normal; overflow-wrap: anywhere; padding: 4px 0; border-top: 1px solid var(--line); }
+.help { color: var(--mut); }
+@media (max-width: 1000px) {
+  #main { flex-direction: column; }
+  #side { width: auto; height: 30%; border-top: 0; }
+  .split.v { width: auto; height: 4px; cursor: row-resize; }
+  #tools { margin-left: 0; }
+}
+svg text { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: var(--fg);
+  paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+svg text.m { fill: var(--mut); }
+svg .life { stroke: var(--line); }
+svg .band { fill: var(--band); }
+svg .selband { fill: var(--sel); }
+
+</style>
+</head>
+<body>
+<div id="top">
+  <h1 id="title">eta run</h1>
+  <span id="facts"></span>
+  <span id="tools">
+    <input id="find" type="search" placeholder="Find" aria-label="Find">
+    <button id="prev" title="Previous driver action ([)">&#9650; action</button>
+    <button id="next" title="Next driver action (])">&#9660; action</button>
+    <button id="prevop" title="Previous operation ({)">&#9650; op</button>
+    <button id="nextop" title="Next operation (})">&#9660; op</button>
+    <button id="home" title="Clear selection (Esc)">Overview</button>
+    <button id="first" title="First row">First</button>
+    <button id="last" title="Last row">Last</button>
+    <label title="Show binaries as decimal bytes, as Erlang prints them"><input type="checkbox" id="rawbin"> Raw binaries</label>
+    <label title="Show steps that sent, logged and changed nothing"><input type="checkbox" id="empty"> Steps with no events <span id="emptyn" class="help"></span></label>
+    <button id="procs" aria-expanded="false">Processes</button>
+  </span>
+  <div id="pick" hidden></div>
+</div>
+<div id="main">
+  <div id="left">
+    <div id="view" tabindex="0">
+      <div id="cols"><div id="corner">row &middot; event</div></div>
+      <div id="body"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg><div id="gut"></div></div>
+    </div>
+    <div id="vsplit" class="split h" title="Drag to resize"></div>
+    <div id="statep" hidden></div>
+  </div>
+  <div id="hsplit" class="split v" title="Drag to resize"></div>
+  <div id="side"><div id="opsp"></div><div id="detail"></div></div>
+  <div id="binmenu"><pre id="binfull"></pre><button id="copyerl">Copy as Erlang</button><button id="copyhex">Copy as hex</button><span class="note" id="binnote"></span></div>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+"use strict";
+// Builds the page from the recording `D`.
+function boot(D) {
+const ac = new AbortController(), signal = ac.signal;
+const R = D.rows, C = D.cols, N = R.length;
+// The source lines that rows refer to, by module. A row has its location in `x`, as [module, line].
+const SRC = D.src || {};
+const srcFile = ([mod, line]) => (SRC[mod] ? SRC[mod].file : mod) + ":" + line;
+const RH = 24, CW = 150, G = 250, HEAD = 46, STUB = 54;
+// The width in pixels that the longest text of an event needs after its column: 70 characters.
+const TEXTW = 480;
+const $ = id => document.getElementById(id);
+const view = $("view"), cols = $("cols"), body = $("body"), svg = $("svg"), gut = $("gut"), side = $("detail");
+const statep = $("statep"), pick = $("pick");
+const html = s => s.replace(/[&<>"]/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch]));
+// A binary that is not text prints as its bytes in decimal, such as <<51,95,220,6>>. The page shows
+// such a binary as its size and its bytes in hexadecimal. The short form, for rows and the diagram,
+// has the first 4 bytes. The long form, for the detail panel, has every byte.
+let rawBinaries = false;
+const BIN = /<<(\d{1,3}(?:,\d{1,3})*)(,\.\.\.)?>>/g;
+function bins(s, long) {
+  if (rawBinaries) return s;
+  return s.replace(BIN, (all, list, more) => {
+    const bytes = list.split(",").map(Number);
+    if (bytes.some(b => b > 255)) return all;
+    const hex = bytes.map(b => b.toString(16).padStart(2, "0"));
+    const size = `${bytes.length}${more ? "+" : ""} B`;
+    if (!long) return `<<${size} ${hex.slice(0, 4).join("")}${bytes.length > 4 || more ? "\u2026" : ""}>>`;
+    const groups = [];
+    for (let i = 0; i < hex.length; i += 4) groups.push(hex.slice(i, i + 4).join(""));
+    return `<<${size} ${groups.join(" ")}${more ? " \u2026" : ""}>>`;
+  });
+}
+const esc = s => html(bins(String(s), false));
+// Shortens text for a row. The binaries are shortened first, so that a cut does not split one.
+const cut = (s, n) => { s = bins(String(s), false); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const escLong = s => html(bins(String(s), true));
+// Pretty prints a term for the detail panel. A term whose text fits in WIDTH characters stays on one
+// line. A longer tuple, list, map or record has its first element on the line of the bracket, and
+// each other element on a line of its own, below the first element. A record field or a map
+// association whose value does not fit starts the value on the next line. Text that the parser
+// cannot read stays as it is.
+// WIDTH is the number of characters that fit on a line of the detail panel. measureWidth sets it
+// from the width of the panel and the width of one character of the font of the panel.
+let WIDTH = 54;
+function measureWidth() {
+  const probe = document.createElement("pre"), text = document.createElement("span");
+  probe.style.visibility = "hidden";
+  text.style.whiteSpace = "pre";
+  text.textContent = "0".repeat(100);
+  probe.appendChild(text);
+  side.appendChild(probe);
+  const style = getComputedStyle(probe), ch = text.getBoundingClientRect().width / 100;
+  const room = probe.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  probe.remove();
+  if (ch > 0 && room > 0) WIDTH = Math.max(24, Math.floor(room / ch) - 1);
+}
+// In the detail panel, each binary that is not text shows in its short form, so that a long binary
+// does not wrap. A pointer over the binary opens a menu that shows the binary in full and copies it.
+// The span of each binary holds the Erlang form of the binary.
+function pretty(s) {
+  s = String(s);
+  const found = [];
+  const short = s.replace(BIN, (all, list, more) => {
+    const bytes = list.split(",").map(Number);
+    if (bytes.some(b => b > 255)) return all;
+    const text = rawBinaries ? `<<${bytes.slice(0, 4).join(",")}${bytes.length > 4 || more ? ",\u2026" : ""}>>` : bins(all, false);
+    found.push({text, erlang: all});
+    return text;
+  });
+  let out = html(prettyText(short)), from = 0;
+  for (const b of found) {
+    const at = out.indexOf(html(b.text), from);
+    if (at < 0) break;
+    const span = `<span class="bin" data-erl="${html(b.erlang)}">${html(b.text)}</span>`;
+    out = out.slice(0, at) + span + out.slice(at + html(b.text).length);
+    from = at + span.length;
+  }
+  return out;
+}
+function prettyText(s) {
+  try {
+    const root = parseTerm(s);
+    return root === null ? s : layoutItem(root, 0);
+  } catch (e) {
+    return s;
+  }
+}
+// Returns an item: a list of parts. A part is a string or a node {open, close, items}.
+// The start of a record, such as #core{ or #'my rec'{.
+const RECOPEN = /^#(?:[a-z][A-Za-z0-9_@]*|'(?:[^'\\]|\\.)*')\{/;
+function parseTerm(s) {
+  const top = {open: "", close: "", items: [[]]}, stack = [top];
+  let i = 0;
+  const cur = () => stack[stack.length - 1];
+  const push = t => { const it = cur().items[cur().items.length - 1]; if (typeof t === "string" && typeof it[it.length - 1] === "string") it[it.length - 1] += t; else it.push(t); };
+  const until = (j, end) => { const k = s.indexOf(end, j); if (k < 0) throw new Error("open"); return k + end.length; };
+  const quoted = (j, q) => { let k = j + 1; while (k < s.length && s[k] !== q) k += s[k] === "\\" ? 2 : 1; if (k >= s.length) throw new Error("quote"); return k + 1; };
+  while (i < s.length) {
+    const c = s[i];
+    let j;
+    if (c === '"' || c === "'") j = quoted(i, c);
+    else if (s.startsWith("<<", i)) {
+      j = i + 2;
+      while (!s.startsWith(">>", j)) { if (j >= s.length) throw new Error("bin"); j = s[j] === '"' ? quoted(j, '"') : j + 1; }
+      j += 2;
+    } else if (/^#(Ref|Fun|Port|Pid)</.test(s.slice(i, i + 6))) j = until(i, ">");
+    else if (c === "<" && /\d/.test(s[i + 1] || "")) j = until(i, ">");
+    else if (RECOPEN.test(s.slice(i, i + 256)) || s.startsWith("#{", i) || c === "{" || c === "[") {
+      const rec = s.slice(i, i + 256).match(RECOPEN);
+      const open = rec ? rec[0] : c === "#" ? "#{" : c, node = {open, close: open === "[" ? "]" : "}", items: [[]]};
+      push(node); stack.push(node); i += open.length; continue;
+    } else if (c === "}" || c === "]") {
+      const node = stack.pop();
+      if (stack.length === 0 || node.close !== c) throw new Error("close");
+      if (node.items.length === 1 && node.items[0].length === 0) node.items = [];
+      i++; continue;
+    } else if (c === "," && stack.length > 1) { cur().items.push([]); i++; continue; }
+    else j = i + 1;
+    push(s.slice(i, j)); i = j;
+  }
+  if (stack.length !== 1) throw new Error("open");
+  return top.items[0];
+}
+const flatItem = item => item.map(p => typeof p === "string" ? p : flatNode(p)).join("");
+const flatNode = n => n.open + n.items.map(flatItem).join(",") + n.close;
+// Lays out an item that starts at column col. An item can be a field of a record, such as
+// "body = #propose{...}", or an association of a map, such as "key => [...]".
+// - A record that does not fit puts each field on a line of its own, indented by FIELD
+//   characters from the start of the line of the record. A deep record therefore does not
+//   drift to the right.
+// - Another value that does not fit after the name of its field or its key starts on the
+//   next line, indented by FIELD characters from the name.
+const FIELD = 4;
+const isRecord = n => n.open.startsWith("#") && n.open !== "#{";
+function layoutItem(item, col) {
+  let out = "";
+  item.forEach((p, k) => {
+    const c = out.lastIndexOf("\n") < 0 ? col + out.length : out.length - out.lastIndexOf("\n") - 1;
+    if (typeof p === "string") { out += p; return; }
+    const before = k > 0 ? item[k - 1] : null, under = col + FIELD;
+    const named = typeof before === "string" && / (=|=>) $/.test(before);
+    if (named && !isRecord(p) && c + flatNode(p).length > WIDTH && under < c) {
+      out = out.replace(/ $/, "") + "\n" + " ".repeat(under) + layoutNode(p, under, under);
+    } else {
+      out += layoutNode(p, c, col);
+    }
+  });
+  return out;
+}
+// Lays out a node that starts at column col, on a line whose item starts at column base.
+function layoutNode(n, col, base) {
+  const flat = flatNode(n);
+  if (col + flat.length <= WIDTH || n.items.length === 0) return flat;
+  if (isRecord(n)) {
+    const inner = base + FIELD, pad = "\n" + " ".repeat(inner);
+    return n.open + pad + n.items.map(it => layoutItem(it, inner)).join("," + pad) + n.close;
+  }
+  const inner = col + n.open.length, pad = "\n" + " ".repeat(inner);
+  return n.open + n.items.map(it => layoutItem(it, inner)).join("," + pad) + n.close;
+}
+const DRIVER = {s: 1, o: 1, c: 1, f: 1};
+const FATE = {ok: "delivered", delay: "delayed", drop: "dropped", dead: "not sent (destination exited)"};
+
+// The columns that a row concerns. A row of the driver concerns no column.
+function colsOf(r) {
+  switch (r.k) {
+    case "s": case "l": case "v": return [r.p];
+    case "m": return [r.a, r.b];
+    case "a": case "t": return [r.b];
+    default: return [];
+  }
+}
+
+// Fixed facts of the run: the clock at each row, the action of the driver that each row
+// belongs to, the rows of each column that record a state, and the keys that each of
+// those rows changed.
+const clockAt = new Array(N), actionOf = new Array(N), delayed = [];
+const stateRows = C.map(() => []), stateMaps = new Map(), changed = new Map();
+{
+  let clock = 0, action = 0;
+  for (let i = 0; i < N; i++) {
+    const r = R[i];
+    if (r.k === "c") clock = r.ms;
+    if (DRIVER[r.k]) action = i;
+    clockAt[i] = clock; actionOf[i] = action;
+    if (r.k === "m" && r.f === "delay" && r.r !== null) delayed.push(i);
+    if (r.k === "v") {
+      const now = new Map(r.s), list = stateRows[r.p];
+      const before = list.length ? stateMaps.get(list[list.length - 1]) : new Map();
+      const keys = [];
+      for (const [k, v] of now) if (before.get(k) !== v) keys.push(k);
+      for (const k of before.keys()) if (!now.has(k)) keys.push(k);
+      stateMaps.set(i, now); changed.set(i, keys); list.push(i);
+    }
+  }
+}
+const stateCols = C.map((_, c) => c).filter(c => stateRows[c].length > 0);
+const opText = i => R[i].d || R[i].t;
+const WL = D.meta.workload || null;
+if (WL) { $("title").textContent = WL.title; document.title = WL.title + " \u2013 eta run"; }
+const opRows = [];
+R.forEach((r, i) => { if (r.k === "o") opRows.push(i); });
+
+// The span of each operation: from its row to the last step of a process that it created.
+// Each span gets a lane, so that spans that overlap are side by side.
+const LW = 12, spans = new Map(), laneEnds = [];
+{
+  const lastStep = C.map(() => -1);
+  R.forEach((r, i) => { if (r.k === "s") lastStep[r.p] = i; });
+  for (const i of opRows) {
+    const end = Math.max(i, ...(R[i].c || []).map(c => lastStep[c]));
+    let lane = laneEnds.findIndex(e => e < i);
+    if (lane < 0) { lane = laneEnds.length; laneEnds.push(end); } else laneEnds[lane] = end;
+    spans.set(i, {start: i, end, lane, n: opRows.indexOf(i) + 1});
+  }
+}
+const GX = G + (laneEnds.length ? laneEnds.length * LW + 10 : 0);
+
+// The list of the operations of the run. An operation is what the harness told the system to do.
+function opsList() {
+  $("opsp").innerHTML = `<h2>Operations <span class="help">${opRows.length}</span></h2>` +
+    (opRows.length ? `<ul>` + opRows.map((i, n) =>
+      `<li id="op${i}" data-i="${i}" title="${esc(R[i].t)}"><span class="n">${n + 1} &middot; ${clockAt[i]} ms</span><span class="mono${R[i].d ? " term" : ""}">${esc(cut(R[i].t, 60))}</span>` +
+      (R[i].d ? `<span class="d">${esc(R[i].d)}</span>` : "") +
+      `<span class="span">${spanText(i)}</span></li>`).join("") + `</ul>`
+      : `<p class="help">No operations</p>`);
+}
+function spanText(i) {
+  const sp = spans.get(i), procs = (R[i].c || []).map(c => C[c].name);
+  if (sp.end === i) return "no processes";
+  const t0 = clockAt[sp.start], t1 = clockAt[sp.end];
+  return `rows ${sp.start}–${sp.end} · ${t0 === t1 ? t0 : t0 + "–" + t1} ms` + (procs.length ? ` · ${esc(cut(procs.join(", "), 50))}` : "");
+}
+function opsMark() {
+  document.querySelectorAll("#opsp li.cur, #opsp li.run").forEach(e => e.classList.remove("cur", "run"));
+  for (const sp of spans.values()) if (sel >= sp.start && sel <= sp.end) { const e = $("op" + sp.start); if (e) e.classList.add("run"); }
+  let cur = -1;
+  for (const i of opRows) { if (i <= sel) cur = i; else break; }
+  const e = cur >= 0 ? $("op" + cur) : null;
+  if (e) { e.classList.add("cur"); e.scrollIntoView({block: "nearest"}); }
+}
+function op(dir) {
+  const next = dir > 0 ? opRows.find(i => i > sel) : [...opRows].reverse().find(i => i < sel);
+  if (next !== undefined) select(next, true);
+}
+
+// The row of the last state of column c at or before row i, or -1.
+function stateRowAt(c, i) {
+  const list = stateRows[c];
+  let lo = 0, hi = list.length - 1, found = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid] <= i) { found = list[mid]; lo = mid + 1; } else hi = mid - 1; }
+  return found;
+}
+
+// The layout: which columns are shown, and from that which rows are shown.
+const shown = C.map(() => true);
+let colX = [], vis = [], pos = new Int32Array(N), lastPos = new Int32Array(N), W = 0, H = 0, sel = -1;
+// Whether a message between a shown process and a process that is not shown has a row.
+let stubs = true;
+// Whether a step with no shown row below it is shown.
+let emptySteps = false;
+if (D.meta.focus && D.meta.focus.length) { shown.fill(false); shown[0] = true; D.meta.focus.forEach(c => shown[c] = true); stubs = false; }
+function rowShown(r) {
+  if (r.k === "m") return stubs ? shown[r.a] || shown[r.b] : shown[r.a] && shown[r.b];
+  if (r.k === "a") return shown[r.b] && (stubs || shown[R[r.m].a]);
+  return colsOf(r).some(c => shown[c]);
+}
+
+function layout() {
+  let n = 0;
+  colX = C.map((_, c) => shown[c] ? GX + (n++) * CW + CW / 2 : null);
+  // The text of an event starts at its column and can reach past the last column. The diagram
+  // is wide enough for the longest text at the last column, and at least as wide as the view.
+  W = Math.max(GX + n * CW + TEXTW, view.clientWidth);
+  // A step is shown if a row of the step is shown. A step with no shown row is shown
+  // if its process is shown and the reader asked for such steps.
+  const keep = new Uint8Array(N);
+  let hiddenEmpty = 0;
+  for (let i = N - 1, any = false; i >= 0; i--) {
+    const r = R[i];
+    if (!DRIVER[r.k]) { keep[i] = rowShown(r) ? 1 : 0; any = any || keep[i] === 1; }
+    else { keep[i] = r.k !== "s" || any || (emptySteps && shown[r.p]) ? 1 : 0; if (r.k === "s" && !any && shown[r.p]) hiddenEmpty++; any = false; }
+  }
+  vis = [];
+  for (let i = 0; i < N; i++) if (keep[i]) vis.push(i);
+  $("emptyn").textContent = `(${hiddenEmpty})`;
+  // Of several clock advances with no shown row between them, only the last is shown.
+  vis = vis.filter((i, n) => !(R[i].k === "c" && n + 1 < vis.length && R[vis[n + 1]].k === "c"));
+  pos.fill(-1);
+  vis.forEach((i, n) => pos[i] = n);
+  for (let i = 0, last = -1; i < N; i++) { if (pos[i] >= 0) last = pos[i]; lastPos[i] = last; }
+  H = vis.length * RH;
+  header();
+}
+
+function label(i) {
+  const r = R[i];
+  switch (r.k) {
+    case "s": return `step <span class="w">${esc(C[r.p].name)}</span>`;
+    case "o": return `&#9670; op <span${r.d ? "" : ' class="mono"'}>${esc(cut(opText(i), 60))}</span>`;
+    case "c": return `clock <span class="w">${r.ms} ms</span>`;
+    case "f": return `end of run`;
+    case "m": return `<span class="c-${r.f} mono">${esc(cut(r.g, 28))}</span>` + (r.f === "ok" ? "" : ` <span class="w">${r.f === "delay" ? "delayed " + r.d + " ms" : r.f === "drop" ? "dropped" : "not sent"}</span>`);
+    case "a": return `<span class="c-delay mono">${esc(cut(R[r.m].g, 28))}</span> <span class="w">arrives</span>`;
+    case "t": return `<span class="c-timer">timer</span> <span class="w mono">${esc(cut(r.t, 40))}</span>`;
+    case "v": return `<span class="c-state">state</span> <span class="w mono">${esc(cut(changed.get(i).join(", "), 40))}</span>`;
+    default: return `<span class="c-log">log</span> <span class="w mono">${esc(cut(r.t, 40))}</span>`;
+  }
+}
+
+function header() {
+  cols.style.width = W + "px"; cols.style.height = HEAD + "px";
+  $("corner").style.width = G + "px";
+  cols.querySelectorAll(".col").forEach(e => e.remove());
+  C.forEach((c, i) => {
+    if (!shown[i]) return;
+    const d = document.createElement("div");
+    d.className = "col"; d.id = "col" + i;
+    d.style.left = (colX[i] - CW / 2) + "px"; d.style.width = CW + "px";
+    d.title = c.name + " (" + c.id + ")";
+    d.innerHTML = `<div class="name">${esc(c.name)}</div><div class="id">${esc(i === 0 ? "" : c.id)}</div>`;
+    cols.appendChild(d);
+  });
+  body.style.width = W + "px"; body.style.height = H + "px";
+  gut.style.width = G + "px"; gut.style.height = H + "px";
+  const hiddenCount = shown.filter(s => !s).length;
+  $("procs").textContent = hiddenCount ? `Processes (${C.length - 1 - hiddenCount} of ${C.length - 1})` : "Processes";
+}
+
+function facts() {
+  const m = D.meta, count = {ok: 0, delay: 0, drop: 0, dead: 0};
+  R.forEach(r => { if (r.k === "m") count[r.f]++; });
+  $("facts").innerHTML =
+    `<span class="badge ${m.outcome === "ok" ? "ok" : m.outcome === "paused" || m.outcome === "none" ? "" : "bad"}">${esc(cut(m.outcome, 40))}</span> ` +
+    [["seed", m.seed], ["steps", m.steps], ["operations", m.ops], ["clock", m.clock_ms + " ms"],
+     ["processes", C.length - 1], ["messages", count.ok + count.delay + count.drop + count.dead],
+     ["delayed", count.delay], ["dropped", count.drop]]
+      .map(([k, v]) => `<span class="fact">${k} <b>${esc(v)}</b></span>`).join(" &nbsp; ");
+}
+
+function arrow(x1, y1, x2, y2, cls, dash) {
+  const color = `var(--${cls})`;
+  const ang = Math.atan2(y2 - y1, x2 - x1), a = 7;
+  const p = k => `${x2 - a * Math.cos(ang + k)},${y2 - a * Math.sin(ang + k)}`;
+  return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="1.5"${dash ? ' stroke-dasharray="4 3"' : ""}/>` +
+    `<polygon points="${x2},${y2} ${p(0.4)} ${p(-0.4)}" fill="${color}"/>`;
+}
+function cross(cx, cy, cls) {
+  return `<path d="M${cx - 4},${cy - 4}L${cx + 4},${cy + 4}M${cx - 4},${cy + 4}L${cx + 4},${cy - 4}" stroke="var(--${cls})" stroke-width="2"/>`;
+}
+
+// Draws the message of row i. `top` is the y position of the top of the drawing.
+function drawMessage(i, top) {
+  const r = R[i], y = pos[i] * RH + RH / 2 - top, xa = colX[r.a], xb = colX[r.b];
+  const tag = esc(cut(r.g, 24));
+  if (xa === null) {
+    // The sender is not shown. The row is shown, so the destination is shown.
+    return arrow(xb - STUB, y, xb - 5, y, r.f, true) +
+      `<text class="m" x="${xb - STUB - 4}" y="${y + 4}" text-anchor="end">${esc(cut(C[r.a].name, 22))}</text>` +
+      `<text x="${xb - STUB + 2}" y="${y - 4}">${tag}</text>` + (r.f === "drop" || r.f === "dead" ? cross(xb - 14, y, r.f) : "");
+  }
+  if (xb === null) {
+    return arrow(xa, y, xa + STUB, y, r.f, true) + (r.f === "drop" || r.f === "dead" ? cross(xa + STUB - 12, y, r.f) : "") +
+      `<text x="${xa + 8}" y="${y - 4}">${tag}</text>` +
+      `<text class="m" x="${xa + STUB + 6}" y="${y + 4}">${esc(cut(C[r.b].name, 22))}</text>`;
+  }
+  const dir = xb >= xa ? 1 : -1;
+  let out = "";
+  if (r.a === r.b && r.f !== "delay") {
+    return `<path d="M${xa},${y - 5}h26v10h-20" fill="none" stroke="var(--${r.f})" stroke-width="1.5"/>` +
+      `<polygon points="${xa + 2},${y + 5} ${xa + 9},${y + 1} ${xa + 9},${y + 9}" fill="var(--${r.f})"/>` +
+      `<text x="${xa + 32}" y="${y + 4}">${tag}</text>`;
+  }
+  if (r.f === "ok") out += arrow(xa, y, xb - dir * 5, y, "ok");
+  else if (r.f === "drop") { const xm = xa + (xb - xa) * 0.6; out += arrow(xa, y, xm - dir * 6, y, "drop", true) + cross(xm, y, "drop"); }
+  else if (r.f === "dead") out += arrow(xa, y, xb - dir * 10, y, "dead", true) + cross(xb, y, "dead");
+  else if (r.r !== null && pos[r.r] >= 0) {
+    const y2 = pos[r.r] * RH + RH / 2 - top;
+    if (xa === xb) out += `<path d="M${xa},${y}C${xa + 50},${y} ${xa + 50},${y2} ${xa + 6},${y2}" fill="none" stroke="var(--delay)" stroke-width="1.5"/>`;
+    else out += arrow(xa, y, xb - dir * 5, y2, "delay");
+  } else out += arrow(xa, y, xa + (xb - xa) * 0.5, y, "delay", true);
+  const tx = xa === xb ? xa + 8 : xa + dir * 10;
+  return out + `<text x="${tx}" y="${y - 4}" text-anchor="${dir === 1 ? "start" : "end"}">${tag}</text>`;
+}
+
+function draw() {
+  const n = vis.length;
+  const p0 = Math.max(0, Math.floor(view.scrollTop / RH) - 10);
+  const p1 = Math.min(n, Math.ceil((view.scrollTop + view.clientHeight) / RH) + 10);
+  const top = p0 * RH, h = Math.max(0, (p1 - p0) * RH);
+  svg.style.top = top + "px"; svg.setAttribute("width", W); svg.setAttribute("height", h);
+  let s = "", g = "";
+  for (let p = p0; p < p1; p++) {
+    const i = vis[p], y = p * RH - top;
+    if (i === sel) s += `<rect class="selband" x="0" y="${y}" width="${W}" height="${RH}"/>`;
+    else if (R[i].k === "o") s += `<rect class="opband" x="0" y="${y}" width="${W}" height="${RH}"/>`;
+    else if (DRIVER[R[i].k]) s += `<rect class="band" x="0" y="${y}" width="${W}" height="${RH}"/>`;
+  }
+  for (const cx of colX) if (cx !== null) s += `<line class="life" x1="${cx}" y1="0" x2="${cx}" y2="${h}"/>`;
+  for (const sp of spans.values()) {
+    const a = lastPos[sp.start] < 0 ? 0 : (pos[sp.start] >= 0 ? pos[sp.start] : lastPos[sp.start] + 1), b = lastPos[sp.end];
+    if (b < a || b < p0 || a >= p1) continue;
+    const lx = G + 8 + sp.lane * LW, y1 = a * RH + 5 - top, y2 = b * RH + RH - 5 - top;
+    const on = sel >= sp.start && sel <= sp.end;
+    s += `<line class="lane${on ? " sel" : ""}" x1="${lx}" y1="${y1}" x2="${lx}" y2="${Math.max(y1, y2)}"/>`;
+    if (a >= p0) s += `<text class="lanen" x="${lx + 5}" y="${y1 + 9}">${sp.n}</text>`;
+  }
+  for (const i of delayed) if (pos[i] >= 0 && pos[i] < p0 && pos[R[i].r] >= p0 && colX[R[i].a] !== null && colX[R[i].b] !== null) s += drawMessage(i, top);
+  for (let p = p0; p < p1; p++) {
+    const i = vis[p];
+    const r = R[i], y = p * RH + RH / 2 - top;
+    const cx = colX[r.k === "a" || r.k === "t" ? r.b : r.p];
+    switch (r.k) {
+      case "s": if (cx !== null) s += `<circle cx="${cx}" cy="${y}" r="6" fill="var(--fg)"/>`; break;
+      case "o": s += `<rect x="${colX[0] - 5}" y="${y - 5}" width="10" height="10" transform="rotate(45 ${colX[0]} ${y})" fill="var(--op)"/>` +
+        `<text class="op" x="${colX[0] + 14}" y="${y + 4}">op ${opRows.indexOf(i) + 1}/${opRows.length}: ${esc(cut(opText(i), 110))}</text>`; break;
+      case "c": s += `<line x1="${G}" y1="${y}" x2="${W}" y2="${y}" stroke="var(--mut)" stroke-dasharray="2 4"/><text x="${G + 8}" y="${y - 3}">clock ${r.ms} ms</text>`; break;
+      case "f": s += `<line x1="${G}" y1="${y}" x2="${W}" y2="${y}" stroke="var(--fg)" stroke-width="2"/>`; break;
+      case "m": s += drawMessage(i, top); break;
+      case "a": s += `<circle cx="${cx}" cy="${y}" r="4" fill="var(--bg)" stroke="var(--delay)" stroke-width="2"/>` +
+        (colX[R[r.m].a] === null ? `<text class="m" x="${cx - 9}" y="${y + 4}" text-anchor="end">${esc(cut(C[R[r.m].a].name, 22))}</text><text x="${cx + 9}" y="${y + 4}">${esc(cut(R[r.m].g, 24))}</text>` : ""); break;
+      case "t": s += `<rect x="${cx - 4}" y="${y - 4}" width="8" height="8" fill="var(--timer)"/><text x="${cx + 9}" y="${y + 4}">${esc(cut(r.t, 44))}</text>`; break;
+      case "v": {
+        const now = stateMaps.get(i);
+        const text = changed.get(i).map(k => now.has(k) ? k + ": " + now.get(k) : k + " removed").join("  ");
+        s += `<rect x="${cx - 4}" y="${y - 4}" width="8" height="8" transform="rotate(45 ${cx} ${y})" fill="var(--bg)" stroke="var(--state)" stroke-width="2"/><text x="${cx + 10}" y="${y + 4}">${esc(cut(text, 70))}</text>`;
+        break;
+      }
+      default: s += `<circle cx="${cx}" cy="${y}" r="3" fill="var(--log)"/><text x="${cx + 8}" y="${y + 4}">${esc(cut(r.t, 60))}</text>`;
+    }
+    g += `<div class="g k-${r.k}${DRIVER[r.k] ? "" : " in"}${i === sel ? " sel" : ""}" style="top:${p * RH}px;height:${RH}px;line-height:${RH}px" data-i="${i}"><span class="n">${i}</span>${label(i)}<span class="ms">${clockAt[i]} ms</span></div>`;
+  }
+  svg.innerHTML = s; gut.innerHTML = g;
+}
+
+function link(i, text) { return `<a data-i="${i}">${text}</a>`; }
+function proc(c) { return `${esc(C[c].name)}${c === 0 ? "" : ` <span class="help">(${esc(C[c].id)})</span>`}`; }
+
+function detail() {
+  measureWidth();
+  const m = D.meta;
+  if (sel < 0) {
+    side.innerHTML = (WL ? `<h2>${esc(WL.title)}</h2><p class="wl">${esc(WL.text)}</p>` +
+      (WL.facts.length ? `<table class="facts">${WL.facts.map(([k, v]) => `<tr><th>${esc(k)}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</table>` : "") + `<h3>Run</h3><dl>` : `<h2>Run</h2><dl>`) + `<dt>Outcome</dt><dd>${esc(m.outcome)}</dd><dt>Seed</dt><dd class="mono">${esc(m.seed)}</dd>` +
+      `<dt>Rows</dt><dd>${vis.length} of ${N} shown</dd></dl>` +
+      (m.violation === null ? "" : `<h3>Violation</h3><pre>${pretty(m.violation)}</pre><p>${link(N - 1, "Go to last row")}</p>`) +
+      `<h3>Legend</h3><table class="facts keys">` +
+      `<tr><th>Column</th><td>Process</td></tr>` +
+      `<tr><th>Row</th><td>Event, in run order. Clock on the right.</td></tr>` +
+      `<tr><th>&#9670; shaded row</th><td>Operation: input from the harness</td></tr>` +
+      `<tr><th>Numbered bar</th><td>Span of an operation and the processes it started</td></tr>` +
+      `<tr><th>&#9679;</th><td>Process step. The rows below it happened during the step.</td></tr>` +
+      `<tr><th>&rarr;</th><td>Message. Sloped: delayed. &times;: not delivered.</td></tr>` +
+      `<tr><th>&#9632;</th><td>Timer</td></tr>` +
+      `<tr><th>&#9671;</th><td>State change</td></tr>` +
+      (stateCols.length ? `<tr><th>State table</th><td>State after the selected row. Highlighted: changed.</td></tr>` : "") +
+      `</table>` +
+      `<h3>Keys</h3><table class="facts keys">` +
+      `<tr><th><kbd>&uarr;</kbd> <kbd>&darr;</kbd> or <kbd>k</kbd> <kbd>j</kbd></th><td>Previous / next row</td></tr>` +
+      `<tr><th><kbd>{</kbd> <kbd>}</kbd></th><td>Previous / next operation</td></tr>` +
+      `<tr><th><kbd>[</kbd> <kbd>]</kbd></th><td>Previous / next driver action</td></tr>` +
+      `<tr><th><kbd>Esc</kbd></th><td>Clear selection</td></tr>` +
+      `<tr><th><kbd>&crarr;</kbd> <kbd>&#8679;</kbd>+<kbd>&crarr;</kbd></th><td>Next / previous match (in Find)</td></tr>` +
+      `</table>`;
+    return;
+  }
+  const r = R[sel];
+  const kind = {s: "Step", o: "Operation", c: "Clock advance", f: "End of run", m: "Message", a: "Delayed message arrives", t: "Timer", l: "Log", v: "State change"}[r.k];
+  let h = `<h2>Row ${sel}: ${kind}</h2><dl><dt>Clock</dt><dd>${clockAt[sel]} ms</dd><dt>Sequence</dt><dd>${r.q}</dd>`;
+  const act = actionOf[sel];
+  if (act !== sel) h += `<dt>In</dt><dd>${link(act, "row " + act)} ${label(act)}</dd>`;
+  let text = null;
+  if (r.k === "s") h += `<dt>Process</dt><dd>${proc(r.p)}</dd>`;
+  if (r.k === "o" && r.d) h += `<dt>Description</dt><dd>${esc(r.d)}</dd>`;
+  if (r.k === "o" || r.k === "f") text = r.t;
+  if (r.k === "c") h += `<dt>Clock after</dt><dd>${r.ms} ms</dd>`;
+  if (r.k === "m") {
+    h += `<dt>From</dt><dd>${proc(r.a)}</dd><dt>To</dt><dd>${proc(r.b)}</dd><dt>Tag</dt><dd class="mono">${esc(r.g)}</dd>` +
+      `<dt>Result</dt><dd class="c-${r.f}">${FATE[r.f]}${r.f === "delay" ? " by " + r.d + " ms" : ""}</dd>`;
+    if (r.f === "delay") h += `<dt>Arrival</dt><dd>${r.r === null ? "after the end of the run" : link(r.r, "row " + r.r) + " · " + clockAt[r.r] + " ms"}</dd>`;
+    text = r.t;
+  }
+  if (r.k === "a") { h += `<dt>To</dt><dd>${proc(r.b)}</dd><dt>Sent</dt><dd>${link(r.m, "row " + r.m)} · ${clockAt[r.m]} ms · ${proc(R[r.m].a)}</dd>`; text = R[r.m].t; }
+  if (r.k === "t") { h += `<dt>To</dt><dd>${proc(r.b)}</dd>`; text = r.t; }
+  if (r.k === "l") { h += `<dt>Process</dt><dd>${proc(r.p)}</dd><dt>Label</dt><dd>${esc(r.n)}</dd>`; text = r.t; }
+  if (r.k === "v") h += `<dt>Process</dt><dd>${proc(r.p)}</dd>`;
+  if (r.x) h += `<dt>Source</dt><dd class="mono"${SRC[r.x[0]] && SRC[r.x[0]].path ? ` title="${esc(SRC[r.x[0]].path)}"` : ""}>${esc(srcFile(r.x))}</dd>`;
+  h += `</dl>`;
+  if (text !== null) h += `<h3>Term</h3><pre>${pretty(text)}</pre>`;
+  if (r.x) h += source(r.x);
+  if (r.k === "v") {
+    const now = stateMaps.get(sel), list = stateRows[r.p], at = list.indexOf(sel);
+    const before = at > 0 ? stateMaps.get(list[at - 1]) : new Map();
+    h += `<h3>Changed keys</h3><ul>` + changed.get(sel).map(k =>
+      `<li class="wrap"><b class="mono">${esc(k)}</b><br><span class="help">before</span><pre>${before.has(k) ? pretty(before.get(k)) : "(none)"}</pre>` +
+      `<span class="help">after</span><pre>${now.has(k) ? pretty(now.get(k)) : "(none)"}</pre></li>`).join("") + `</ul>`;
+  }
+  if (DRIVER[r.k]) {
+    let items = "";
+    for (let i = sel + 1; i < N && !DRIVER[R[i].k]; i++) items += `<li>${link(i, i)} ${label(i)}</li>`;
+    h += `<h3>Events</h3>` + (items ? `<ul>${items}</ul>` : `<p class="help">None</p>`);
+  }
+  if (sel === N - 1 && m.violation !== null) h += `<h3>Violation</h3><pre>${pretty(m.violation)}</pre>`;
+  side.innerHTML = h;
+}
+
+// The source lines around the location of a row, with the line of the row marked.
+function source([mod, line]) {
+  const lines = SRC[mod] ? SRC[mod].lines : {};
+  const nums = Object.keys(lines).map(Number).filter(n => Math.abs(n - line) <= 3).sort((a, b) => a - b);
+  if (!nums.length) return "";
+  const lang = langOf(SRC[mod].file);
+  const path = SRC[mod].path;
+  return `<h3 class="mono"${path ? ` title="${esc(path)}"` : ""}>${esc(SRC[mod].file)}</h3><pre class="src">` + nums.map(n =>
+    `<span${n === line ? ' class="at"' : ""}><i>${n}</i>${colour(lines[n], lang)}</span>`).join("") + `</pre>`;
+}
+
+// Syntax highlighting of one source line. Each language is a list of [class, pattern] pairs, tried in
+// order at each position. The first pattern that matches gives the token. A class of null leaves the
+// text plain. The page has only the lines near each location, so a line inside a string that spans
+// lines is coloured as code.
+const langOf = file => /\.(ex|exs)$/.test(file) ? "elixir" : /\.(erl|hrl|escript)$/.test(file) ? "erlang" : null;
+const ERLANG_KW = new Set("after and andalso band begin bnot bor bsl bsr bxor case catch cond div else end fun if let maybe not of or orelse receive rem try when xor".split(" "));
+const ELIXIR_KW = new Set("after alias and catch case cond def defp defmacro defmacrop defmodule defprotocol defimpl defstruct defdelegate defguard defguardp defexception do else end false fn for if import in nil not or quote raise receive require rescue reraise true try unless unquote use when with".split(" "));
+const LANGS = {
+  erlang: [
+    ["t-c", /%.*/y],
+    ["t-s", /"(?:\\.|[^"\\])*"?/y],
+    ["t-s", /\$(?:\\.|.)/y],
+    ["t-a", /'(?:\\.|[^'\\])*'?/y],
+    ["t-m", /\?\??[A-Za-z_][\w@]*/y],
+    ["t-m", /^\s*-[a-z_][\w@]*/y],
+    ["t-o", /#[a-z][\w@]*/y],
+    ["t-n", /\d+#[0-9a-zA-Z]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?/y],
+    ["t-v", /[A-Z_][\w@]*/y],
+    ["word", /[a-z][\w@]*/y],
+  ],
+  elixir: [
+    ["t-c", /#.*/y],
+    ["t-s", /~[a-zA-Z](?:\((?:\\.|[^)])*\)?|\[(?:\\.|[^\]])*\]?|\{(?:\\.|[^}])*\}?|<(?:\\.|[^>])*>?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|\/(?:\\.|[^\/])*\/?|\|(?:\\.|[^|])*\|?)[a-zA-Z]*/y],
+    ["t-s", /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/y],
+    ["t-a", /:(?:[a-zA-Z_][\w]*[?!]?|"(?:\\.|[^"\\])*"?)/y],
+    ["t-a", /[a-z_][\w]*[?!]?:(?=\s)/y],
+    ["t-m", /@[a-z_]\w*/y],
+    ["t-o", /%?[A-Z]\w*(?:\.[A-Z]\w*)*/y],
+    ["t-n", /0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?|\?(?:\\.|\S)/y],
+    ["word", /[a-z_][\w]*[?!]?/y],
+  ],
+};
+function colour(text, lang) {
+  const rules = LANGS[lang];
+  if (!rules) return html(text);
+  const kw = lang === "erlang" ? ERLANG_KW : ELIXIR_KW;
+  let out = "", plain = "", i = 0;
+  const flush = () => { out += html(plain); plain = ""; };
+  scan: while (i < text.length) {
+    for (const [cls, re] of rules) {
+      if (re.source.startsWith("^") && i > 0) continue;
+      re.lastIndex = re.source.startsWith("^") ? 0 : i;
+      const m = re.exec(text);
+      if (!m || m.index !== i || m[0] === "") continue;
+      let k = cls;
+      if (k === "word") {
+        if (kw.has(m[0])) k = "t-k";
+        else if (lang === "erlang" && text[i + m[0].length] === ":" && text[i + m[0].length + 1] !== ":") k = "t-o";
+        else if (lang === "erlang" && text[i + m[0].length] !== "(") k = "t-a";
+        else k = null;
+      }
+      flush();
+      out += k ? `<span class="${k}">${html(m[0])}</span>` : html(m[0]);
+      i += m[0].length;
+      continue scan;
+    }
+    plain += text[i++];
+  }
+  flush();
+  return out;
+}
+
+// The table of the state of each process after the selected row.
+function stateTable() {
+  if (!stateCols.length) return;
+  statep.hidden = false;
+  const at = sel < 0 ? N - 1 : sel;
+  let showCols = stateCols.filter(c => shown[c]);
+  if (!showCols.length) showCols = stateCols;
+  const act = actionOf[at];
+  let end = act + 1;
+  while (end < N && !DRIVER[R[end].k]) end++;
+  const rows = showCols.map(c => stateRowAt(c, Math.max(at, end - 1)));
+  const keys = [], seen = new Set();
+  rows.forEach(i => { if (i >= 0) for (const k of stateMaps.get(i).keys()) if (!seen.has(k)) { seen.add(k); keys.push(k); } });
+  keys.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+  let h = `<h2>State after row ${Math.max(at, end - 1)}</h2><table><thead><tr><th class="key">key</th>` +
+    showCols.map(c => `<th>${esc(C[c].name)}</th>`).join("") + `</tr></thead><tbody>`;
+  for (const k of keys) {
+    h += `<tr><td class="key mono">${esc(k)}</td>`;
+    showCols.forEach((c, n) => {
+      const i = rows[n];
+      if (i < 0 || !stateMaps.get(i).has(k)) { h += `<td class="none">no value</td>`; return; }
+      // The cell is highlighted if a state row of this action changed the key.
+      let was = null, chg = false;
+      for (const j of stateRows[c]) {
+        if (j < act || j >= end || !changed.get(j).includes(k)) continue;
+        chg = true;
+        const list = stateRows[c], before = list.indexOf(j) > 0 ? stateMaps.get(list[list.indexOf(j) - 1]) : null;
+        if (was === null && before && before.has(k)) was = before.get(k);
+      }
+      h += `<td class="val mono${chg ? " chg" : ""}" data-c="${c}" data-k="${esc(k)}">` +
+        (was !== null ? `<span class="was">${esc(cut(was, 300))}</span>` : "") + esc(cut(stateMaps.get(i).get(k), 600)) + `</td>`;
+    });
+    h += `</tr>`;
+  }
+  statep.innerHTML = h + `</tbody></table>`;
+}
+
+// Lists every change of one key of one process in the side panel.
+function history(c, key) {
+  let items = "";
+  for (const i of stateRows[c]) {
+    if (!changed.get(i).includes(key)) continue;
+    const now = stateMaps.get(i);
+    items += `<li class="wrap">${link(i, "row " + i)} <span class="help">${clockAt[i]} ms · in ${link(actionOf[i], "row " + actionOf[i])} ${label(actionOf[i])}</span>` +
+      `<pre>${now.has(key) ? pretty(now.get(key)) : "(none)"}</pre></li>`;
+  }
+  side.innerHTML = `<h2>History</h2><dl><dt>Process</dt><dd>${proc(c)}</dd><dt>Key</dt><dd class="mono">${esc(key)}</dd></dl>` +
+    `<h3>Changes, oldest first</h3><ul>${items}</ul>`;
+}
+
+function highlight() {
+  document.querySelectorAll(".col.on").forEach(e => e.classList.remove("on"));
+  if (sel < 0) return [];
+  const on = colsOf(R[sel]);
+  on.forEach(c => { const e = $("col" + c); if (e) e.classList.add("on"); });
+  return on;
+}
+
+function select(i, scroll) {
+  if (i < 0 || i >= N) return;
+  if (pos[i] < 0) {
+    // The row is not shown. Show its columns. A clock row that is still not shown gives way to the next shown row.
+    colsOf(R[i]).forEach(c => shown[c] = true);
+    if (R[i].k === "a") shown[R[R[i].m].a] = true;
+    if (R[i].k === "s") { shown[R[i].p] = true; emptySteps = true; $("empty").checked = true; }
+    layout(); picker();
+    while (i < N - 1 && pos[i] < 0) i++;
+  }
+  sel = i;
+  const on = highlight();
+  if (scroll) {
+    const y = pos[i] * RH, vh = view.clientHeight - HEAD;
+    if (y < view.scrollTop || y > view.scrollTop + vh - RH) view.scrollTop = Math.max(0, y - vh / 2);
+    const cx = on.map(c => colX[c]).find(v => v !== null && v !== undefined);
+    if (cx !== undefined) {
+      const vw = view.clientWidth;
+      if (cx - CW / 2 < view.scrollLeft + G || cx + CW / 2 > view.scrollLeft + vw) view.scrollLeft = Math.max(0, cx - G - (vw - G) / 2);
+    }
+  }
+  draw(); detail(); stateTable(); opsMark();
+}
+
+function move(dir) {
+  if (sel < 0) return select(vis[dir > 0 ? 0 : vis.length - 1], true);
+  const p = pos[sel] + dir;
+  if (p >= 0 && p < vis.length) select(vis[p], true);
+}
+
+function action(dir) {
+  let p = (sel < 0 ? -1 : pos[sel]) + dir;
+  while (p >= 0 && p < vis.length && !DRIVER[R[vis[p]].k]) p += dir;
+  if (p >= 0 && p < vis.length) select(vis[p], true);
+}
+
+function find(dir) {
+  const q = $("find").value.toLowerCase();
+  if (!q) return;
+  for (let n = 1; n <= N; n++) {
+    const i = ((Math.max(sel, 0) + dir * n) % N + N) % N, r = R[i];
+    const state = r.k === "v" ? changed.get(i).map(k => k + " " + (stateMaps.get(i).get(k) || "")).join(" ") : "";
+    const hay = [r.t, r.d, r.g, r.n, state, r.k === "s" ? C[r.p].name : ""].filter(Boolean).join(" ").toLowerCase();
+    if (hay.includes(q)) return select(i, true);
+  }
+}
+
+// The list of processes, with a checkbox for each column.
+function picker() {
+  pick.innerHTML = `<div class="row"><button data-set="all">All</button><button data-set="state">With state</button>` +
+    (D.meta.focus && D.meta.focus.length ? `<button data-set="focus">Focus</button>` : "") + `</div>` +
+    `<label><input type="checkbox" id="stubs"${stubs ? " checked" : ""}> Show messages to and from hidden processes</label><hr>` +
+    C.map((c, i) => i === 0 ? "" : `<label title="${esc(c.name)}"><input type="checkbox" data-c="${i}"${shown[i] ? " checked" : ""}> ${esc(c.name)} <span class="help">${esc(c.id)}</span></label>`).join("");
+}
+function relayout() {
+  layout(); picker();
+  if (sel >= 0 && pos[sel] < 0) sel = -1;
+  highlight(); draw(); detail(); stateTable();
+}
+pick.addEventListener("change", e => {
+  const c = e.target.dataset.c;
+  if (c) shown[+c] = e.target.checked;
+  else if (e.target.id === "stubs") stubs = e.target.checked;
+  relayout();
+}, {signal});
+pick.addEventListener("click", e => {
+  const set = e.target.dataset.set;
+  if (!set) return;
+  const want = set === "all" ? null : new Set(set === "state" ? stateCols : D.meta.focus);
+  for (let c = 1; c < C.length; c++) shown[c] = want === null || want.has(c);
+  relayout();
+}, {signal});
+$("procs").onclick = () => { pick.hidden = !pick.hidden; $("procs").setAttribute("aria-expanded", String(!pick.hidden)); };
+
+let pending = false;
+view.addEventListener("scroll", () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; draw(); }); } }, {signal});
+window.addEventListener("resize", () => { layout(); draw(); measureWidth(); }, {signal});
+gut.addEventListener("click", e => { const t = e.target.closest(".g"); if (t) select(+t.dataset.i, false); }, {signal});
+body.addEventListener("click", e => {
+  if (e.target.closest("#gut")) return;
+  const p = Math.floor((e.clientY - body.getBoundingClientRect().top) / RH);
+  if (p >= 0 && p < vis.length) select(vis[p], false);
+}, {signal});
+document.addEventListener("click", e => {
+  const t = e.target.closest("a[data-i]");
+  if (t) select(+t.dataset.i, true);
+  if (!pick.hidden && !e.target.closest("#pick") && e.target !== $("procs")) { pick.hidden = true; $("procs").setAttribute("aria-expanded", "false"); }
+}, {signal});
+statep.addEventListener("click", e => { const t = e.target.closest("td.val"); if (t) history(+t.dataset.c, t.dataset.k); }, {signal});
+$("opsp").addEventListener("click", e => { const t = e.target.closest("li[data-i]"); if (t) select(+t.dataset.i, true); }, {signal});
+$("rawbin").addEventListener("change", e => { rawBinaries = e.target.checked; header(); opsList(); opsMark(); draw(); detail(); stateTable(); }, {signal});
+$("empty").addEventListener("change", e => { emptySteps = e.target.checked; relayout(); }, {signal});
+$("prevop").onclick = () => op(-1);
+$("nextop").onclick = () => op(1);
+$("prev").onclick = () => action(-1);
+$("next").onclick = () => action(1);
+// Clears the selection. The detail panel then shows the workload and the run, and the state
+// table shows the state at the end of the run.
+function home() {
+  sel = -1;
+  highlight(); draw(); detail(); stateTable(); opsMark();
+}
+$("home").onclick = home;
+$("title").onclick = home;
+$("title").title = "Overview (Esc)";
+$("first").onclick = () => select(vis[0], true);
+$("last").onclick = () => select(vis[vis.length - 1], true);
+$("find").addEventListener("keydown", e => { if (e.key === "Enter") find(e.shiftKey ? -1 : 1); }, {signal});
+document.addEventListener("keydown", e => {
+  if (e.target === $("find") || e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowDown" || e.key === "j") { move(1); e.preventDefault(); }
+  else if (e.key === "ArrowUp" || e.key === "k") { move(-1); e.preventDefault(); }
+  else if (e.key === "]") action(1);
+  else if (e.key === "[") action(-1);
+  else if (e.key === "}") op(1);
+  else if (e.key === "{") op(-1);
+  else if (e.key === "Escape") { if (pick.hidden) home(); else pick.hidden = true; }
+}, {signal});
+
+facts(); layout(); picker(); opsList(); draw();
+detail(); stateTable();
+
+
+// The menu of a binary in the detail panel. It opens when the pointer is over the binary, and closes
+// when the pointer has left both the binary and the menu for 300 ms.
+{
+  const menu = $("binmenu");
+  let erl = "", hideTimer = null;
+  const hexOf = e => e.slice(2, -2).split(",").filter(x => /^\d+$/.test(x)).map(b => Number(b).toString(16).padStart(2, "0")).join("");
+  const keep = () => { clearTimeout(hideTimer); hideTimer = null; };
+  const hideSoon = () => { keep(); hideTimer = setTimeout(() => { menu.style.display = "none"; }, 300); };
+  side.addEventListener("mouseover", e => {
+    const t = e.target.closest("span.bin");
+    if (!t) return;
+    keep();
+    erl = t.dataset.erl;
+    const cut = erl.endsWith(",...>>");
+    $("binfull").textContent = rawBinaries ? erl : bins(erl, true);
+    $("binnote").textContent = cut ? "Truncated: Erlang printed only the start." : "";
+    menu.style.display = "block";
+    const r = t.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(r.left, innerWidth - w - 4)) + "px";
+    menu.style.top = (r.bottom + 4 + h < innerHeight ? r.bottom + 4 : Math.max(4, r.top - h - 4)) + "px";
+  }, {signal});
+  side.addEventListener("mouseout", e => { if (e.target.closest("span.bin")) hideSoon(); }, {signal});
+  menu.addEventListener("mouseenter", keep, {signal});
+  menu.addEventListener("mouseleave", hideSoon, {signal});
+  side.addEventListener("scroll", () => { menu.style.display = "none"; }, {capture: true, signal});
+  const copy = (text, button) => {
+    const done = ok => { const old = button.textContent; button.textContent = ok ? "Copied" : "Copy failed"; setTimeout(() => { button.textContent = old; }, 1200); };
+    const fallback = () => {
+      const area = document.createElement("textarea");
+      area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+      area.remove(); done(ok);
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done(true), fallback);
+    else fallback();
+  };
+  $("copyerl").addEventListener("click", e => copy(erl, e.currentTarget), {signal});
+  $("copyhex").addEventListener("click", e => copy(hexOf(erl), e.currentTarget), {signal});
+}
+}
+// The handles between the panes. The handle left of the side panel sets the width of the side panel,
+// or its height when the window is narrow and the side panel is below the diagram. The handle above
+// the state table sets the height of the state table. The page keeps the sizes where the browser
+// allows storage.
+{
+  const KEY = "eta.explore.panes";
+  const side = document.getElementById("side"), statep = document.getElementById("statep");
+  const main = document.getElementById("main");
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (err) { return {}; } };
+  const save = sizes => { try { localStorage.setItem(KEY, JSON.stringify(sizes)); } catch (err) { /* no storage */ } };
+  const sizes = load();
+  const apply = () => {
+    const narrow = getComputedStyle(main).flexDirection === "column";
+    side.style.width = !narrow && sizes.side ? sizes.side + "px" : "";
+    side.style.height = narrow && sizes.sideH ? sizes.sideH + "px" : "";
+    statep.style.height = sizes.state ? sizes.state + "px" : "";
+  };
+  apply();
+  const drag = (handle, onMove) => {
+    handle.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add("drag");
+      const move = ev => { onMove(ev); apply(); window.dispatchEvent(new Event("resize")); };
+      const up = () => {
+        handle.classList.remove("drag");
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        save(sizes);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+    });
+  };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  drag(document.getElementById("hsplit"), ev => {
+    const r = main.getBoundingClientRect();
+    if (getComputedStyle(main).flexDirection === "column") sizes.sideH = clamp(r.bottom - ev.clientY, 80, r.height - 80);
+    else sizes.side = clamp(r.right - ev.clientX, 200, r.width - 200);
+  });
+  drag(document.getElementById("vsplit"), ev => {
+    const r = document.getElementById("left").getBoundingClientRect();
+    sizes.state = clamp(r.bottom - ev.clientY, 60, r.height - 80);
+  });
+  window.addEventListener("resize", apply);
+}
+boot(JSON.parse(document.getElementById("data").textContent));
+</script>
+</body>
+</html>

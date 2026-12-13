@@ -2542,7 +2542,7 @@ do_release(St = #st{procs = Procs, gated = Gated, yielded = Yielded}) ->
     maps:foreach(
         fun(Id, true) ->
             case maps:find(Id, Procs) of
-                {ok, Pid} -> catch Pid ! ?YIELD_GO;
+                {ok, Pid} -> quiet_send(Pid, ?YIELD_GO);
                 error -> ok
             end
         end,
@@ -2557,7 +2557,7 @@ do_release(St = #st{procs = Procs, gated = Gated, yielded = Yielded}) ->
     maps:foreach(
         fun(Pid, true) ->
             case needs_token(Pid) of
-                true -> catch Pid ! ?GO;
+                true -> quiet_send(Pid, ?GO);
                 false -> ok
             end
         end,
@@ -3796,3 +3796,11 @@ timeout_return({noreply, _State, 0} = Return) ->
     Return;
 timeout_return(Return) ->
     Return.
+
+%% Sends `Msg` to `Pid` and ignores an error.
+quiet_send(Pid, Msg) ->
+    try
+        Pid ! Msg
+    catch
+        _:_ -> ok
+    end.

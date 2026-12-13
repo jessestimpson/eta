@@ -65,8 +65,16 @@ check(#{tab := Tab, limit := Limit, pair := Pair}) ->
     end.
 
 terminate(#{tab := Tab, store := Pid}) ->
-    catch gen_server:stop(Pid),
-    catch ets:delete(Tab),
+    try
+        gen_server:stop(Pid)
+    catch
+        _:_ -> ok
+    end,
+    try
+        ets:delete(Tab)
+    catch
+        _:_ -> ok
+    end,
     _ = persistent_term:erase({?MODULE, cycle}),
     ok.
 

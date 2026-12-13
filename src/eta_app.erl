@@ -59,7 +59,8 @@ ensure_all_started(Apps) ->
 -endif.
 -spec ensure_all_started(atom() | [atom()], atom()) -> {ok, [atom()]} | {error, term()}.
 ensure_all_started(Apps, Type) ->
-    case gate(List = apps(Apps), {application, ensure_all_started, [Apps, Type]}) of
+    List = apps(Apps),
+    case gate(List, {application, ensure_all_started, [Apps, Type]}) of
         running -> {ok, []};
         delegate -> application:ensure_all_started(apps_arg(Apps, List), Type)
     end.

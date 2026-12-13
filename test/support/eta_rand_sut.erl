@@ -67,7 +67,16 @@ check(_Sut) ->
     ok.
 
 terminate(Sut) ->
-    lists:foreach(fun(P) -> catch gen_server:stop(P) end, processes(Sut)),
+    lists:foreach(
+        fun(P) ->
+            try
+                gen_server:stop(P)
+            catch
+                _:_ -> ok
+            end
+        end,
+        processes(Sut)
+    ),
     ok.
 
 worker(I, #{workers := Workers}) ->

@@ -63,8 +63,16 @@ check(#{log := Log, store := Store, handle := Handle, check_table := CheckTable}
 
 terminate(#{store := Store, log := Log, procs := Procs}) ->
     lists:foreach(fun(Pid) -> Pid =/= Store andalso exit(Pid, kill) end, Procs),
-    catch gen_server:stop(Store),
-    catch ets:delete(Log),
+    try
+        gen_server:stop(Store)
+    catch
+        _:_ -> ok
+    end,
+    try
+        ets:delete(Log)
+    catch
+        _:_ -> ok
+    end,
     ok.
 
 shrink_op({transfer, Amount}) when Amount > 1 -> [{transfer, 1}];

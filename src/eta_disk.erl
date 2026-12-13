@@ -354,7 +354,12 @@ crash(Node) ->
         fun([Fd]) ->
             %% The owner of the handle is dead. The close may be refused for
             %% that reason. The VM closes the file when it collects the handle.
-            _ = (catch file:close(Fd)),
+            _ =
+                try
+                    file:close(Fd)
+                catch
+                    _:_ -> ok
+                end,
             true = ets:delete(?OPEN, Fd)
         end,
         lists:sort(ets:match(?OPEN, {'$1', '_', Node, '_'}))

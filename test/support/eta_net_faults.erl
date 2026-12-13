@@ -103,7 +103,11 @@ check(#{tab := Tab, members := Members, connectors := Connectors}) ->
 
 terminate(Sut = #{tab := Tab}) ->
     lists:foreach(fun stop/1, processes(Sut)),
-    catch ets:delete(Tab),
+    try
+        ets:delete(Tab)
+    catch
+        _:_ -> ok
+    end,
     ok.
 
 %% ---------------------------------------------------------------------------
@@ -185,5 +189,9 @@ one(Make, N, Rand0) ->
     {Make(A), Rand1}.
 
 stop(Pid) ->
-    catch gen_server:stop(Pid),
+    try
+        gen_server:stop(Pid)
+    catch
+        _:_ -> ok
+    end,
     ok.

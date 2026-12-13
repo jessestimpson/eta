@@ -2,6 +2,9 @@
 
 -define(DOCATTRS, ?OTP_RELEASE >= 27).
 
+%% The table of `paused/0`.
+-define(PAUSED, eta_run_paused).
+
 -if(?DOCATTRS).
 -moduledoc """
 The run driver (design: `docs/design.md`).
@@ -118,6 +121,9 @@ The driver also starts the simulated network, the simulated disk and the seeded
 
 -export([run/2, replay/3, spawn_op/1, preload/1]).
 
+%% The state of a replay that waits before an entry. See `paused/0`.
+-export([paused/0, released/0, stop_released/0]).
+
 %% Many seeds, with the first failure shrunk. See `sweep/3`.
 -export([sweep/3]).
 
@@ -150,7 +156,9 @@ The driver also starts the simulated network, the simulated disk and the seeded
 -type outcome() ::
     ok
     | {violation, eta_harness:violation()}
-    | {error, term()}.
+    | {error, term()}
+    %% A paused replay handed the system to the real scheduler. See `replay/3`.
+    | released.
 -type result() :: #{
     outcome := outcome(),
     seed := integer(),
@@ -231,6 +239,12 @@ The driver also starts the simulated network, the simulated disk and the seeded
     check_timeout = ?CHECK_TIMEOUT :: non_neg_integer(),
     lenient = false :: boolean(),
     skipped = 0 :: non_neg_integer(),
+    %% `before_entry`: a fun that a replay calls before each entry of the trace.
+    %% See `replay/3`.
+    before_entry = undefined :: undefined | fun((map()) -> continue | stop),
+    entry_index = 0 :: non_neg_integer(),
+    %% The options of the run. `paused/0` reports them.
+    opts = #{} :: map(),
     %% Snapshot of the code path taken once the scheduler owns the system, so
     %% that anything loaded afterwards can be reported. See `finish/2`.
     loaded = [] :: [module()],
@@ -306,7 +320,15 @@ Every option has a default.
 - `log` (default `true`): whether `eta_log` collects a record of the run. With
   `false`, `eta_log` collects no events, but `eta_log:log/1` still returns
   sequence numbers. A harness that stamps its operations with these numbers
-  works with either value. See `eta_log`.
+  works with either value. With `messages`, `eta_log` also records each message
+  that `eta_net` routes and each timer that fires, and the state that a process
+  published with `eta_observe`, after each step in which the state changed.
+  `eta_explore` needs this record. See `eta_log`.
+- `log_view` (default: none): a function of 1 argument for a run with
+  `log => messages`. The log records the result of the function on the
+  published state, in the place of the state. Use it to record a small term for
+  a large state. If the result is a map, `eta_explore` shows each key of the map
+  as one row of its state table.
 - `net` (default `false`): whether the run has a simulated network. `true`
   starts a network without faults. `#{policy => ...}` starts a network that
   injects loss and delay. See `eta_net`. The driver starts the network before
@@ -491,6 +513,48 @@ in `skipped`.
 
 The `trace` of the result of a lenient replay is the schedule that ran.
 `eta_shrink` uses that trace to obtain a trace that replays strictly.
+
+## The `before_entry` option
+
+`before_entry` is a fun of one argument. The replay calls the fun before each
+entry of `Trace`, in a process that the driver starts for the call. While the
+fun runs, every process of the system waits, so the fun sees the system between
+two entries. `paused/0` describes the waiting replay.
+The argument is a map:
+
+| Key | Value |
+|---|---|
+| `index` | The position of the entry in `Trace`, from 0. |
+| `entry` | The entry. |
+| `remaining` | The number of entries after this entry. |
+| `result` | A result of the replay so far, with the outcome `paused`, and the keys `seed`, `trace`, `steps`, `ops` and `clock_ms`. |
+
+The fun returns one of these values:
+
+| Value | Effect |
+|---|---|
+| `continue` | The replay applies the entry. |
+| `stop` | The replay ends with the outcome `{error, stopped}`. |
+| `release` | The replay hands the system to the real scheduler and ends with the outcome `released`. |
+
+`eta:release/0` also releases the system while the fun waits. The driver then
+ends the process of the fun.
+
+A released system runs without the harness:
+
+- `eta_time` runs in real time. See `eta_time:realtime/0`.
+- The network keeps running with the policy `drop_p`, `delay_p` and `busy_p`
+  set to 0. A cut made with `eta_net:cut/2` or `eta_net:partition/2` stays.
+- The disk and the seeded `rand` stop. Each function of `eta_disk` and
+  `eta_rand` calls the function that it replaces.
+- Every process resumes on the real scheduler.
+- The replay records no more entries, and no invariant is checked.
+- `replay/3` returns only after `eta:stop/0`. The driver then calls
+  `terminate/1` of the harness, and the replay ends with the outcome `released`.
+
+`released/0` describes the released system. The option `on_release`, a fun of
+one argument, is called with that description after the release. `eta_replay`
+uses the option.
 """.
 -endif.
 -spec replay(module(), [entry()], map()) -> result().
@@ -895,6 +959,7 @@ drive(Mod, Opts, Source) ->
     %% the record too. The driver names itself once, here, and every entry it
     %% writes from now on is tagged as the framework's rather than the system's.
     ok = start_log(maps:get(log, Opts, true)),
+    ok = eta_log:view(maps:get(log_view, Opts, undefined)),
     ok = eta_log:label('$eta'),
     %% Before the system, always — see the module doc.
     %% The wall clock the system reads is pinned to the seed as well. Left
@@ -935,6 +1000,7 @@ drive(Mod, Opts, Source) ->
         Loaded = erlang:loaded(),
         R = #r{
             mod = Mod,
+            opts = Opts,
             sut = Sut,
             sched = Sched,
             loaded = Loaded,
@@ -948,6 +1014,7 @@ drive(Mod, Opts, Source) ->
             check_every = maps:get(check_every, Opts, 1),
             check_timeout = maps:get(check_timeout, Opts, ?CHECK_TIMEOUT),
             lenient = maps:get(lenient, Opts, false),
+            before_entry = maps:get(before_entry, Opts, undefined),
             busy_limit = maps:get(busy_steps, Opts, infinity)
         },
         %% Startup's own processes belong to no entry, and are the one set whose
@@ -974,7 +1041,8 @@ drive(Mod, Opts, Source) ->
         eta_net:stop(),
         eta_disk:stop(),
         eta_rand:stop(),
-        eta_time:stop()
+        eta_time:stop(),
+        forget_paused()
     end.
 
 %% `net => false` (the default) runs with no network at all, which is exactly the
@@ -1078,7 +1146,8 @@ preload_app(App) ->
 %% Either way the previous run's log is discarded, so `analyze/0` cannot quietly
 %% show you an older story.
 start_log(false) -> eta_log:trace(stamps);
-start_log(true) -> eta_log:trace(start).
+start_log(true) -> eta_log:trace(start);
+start_log(messages) -> eta_log:trace(messages).
 
 %% The generated run. One action per iteration, invariants after each.
 loop(R = #r{budget = 0}) ->
@@ -1225,11 +1294,29 @@ do_final(Mod, Settled, Sut, R) ->
 %% process records lands underneath it. That ordering is what makes the log read
 %% as "the scheduler picked r2, and here is what r2 then did".
 do_step(R = #r{sched = Sched, trace = Trace, steps = Steps}, Id) ->
-    _ = eta_log:log({step, Id}),
+    Seq = eta_log:log({step, Id}),
     %% `step_adopting/2` rather than a step and a separate question about what it
     %% created: one round trip, for the reason that function documents.
     {_Outcome, Created, _} = eta_sched:step_adopting(Sched, Id),
+    ok = log_state(Sched, Id, Seq),
     spend(R#r{trace = [entry(step, Id, Created) | Trace], steps = Steps + 1}).
+
+%% Records the state that the stepped process published, and where the process
+%% stopped, for `eta_explore`. The call to the scheduler is made only in a run
+%% that records messages.
+log_state(Sched, Id, Seq) ->
+    case eta_log:messages() of
+        false ->
+            ok;
+        true ->
+            case maps:find(Id, eta_sched:procs(Sched)) of
+                {ok, Pid} ->
+                    ok = eta_log:stopped(Seq, Pid),
+                    eta_log:state(Id, Pid);
+                error ->
+                    ok
+            end
+    end.
 
 do_op(R) ->
     #r{mod = Mod, sut = Sut, rand = Rand} = R,
@@ -1293,7 +1380,236 @@ replay_loop(R = #r{budget = 0}, _) ->
 %% creates are to be given. That is what stops a deletion elsewhere in the trace
 %% from renaming them: an id means "the process the trace called 7", not "the
 %% seventh process this replay happened to adopt". See `eta_sched:pin/2`.
-replay_loop(R = #r{sched = Sched}, [Entry | Rest]) ->
+replay_loop(R = #r{before_entry = undefined}, Trace) ->
+    replay_next(R, Trace);
+replay_loop(R = #r{before_entry = Before, entry_index = Index}, Trace = [Entry | Rest]) ->
+    %% A paused replay is read before the run ends, so the names of the processes
+    %% must be in the log now. See `finish/2`.
+    #r{mod = Mod, sut = Sut, sched = Sched} = R,
+    ok = eta_log:register_labels(collect_labels(Mod, Sut, Sched)),
+    ok = eta_log:register_procs(eta_sched:procs(Sched)),
+    Paused = #{
+        index => Index,
+        entry => Entry,
+        remaining => length(Rest),
+        result => #{
+            outcome => paused,
+            seed => R#r.seed,
+            trace => lists:reverse(R#r.trace),
+            steps => R#r.steps,
+            ops => R#r.ops,
+            clock_ms => eta_time:now_ms()
+        }
+    },
+    ok = publish_paused(R, Paused),
+    Answer = ask_before(Before, Paused),
+    true = ets:delete(?PAUSED, paused),
+    case Answer of
+        continue -> replay_next(R#r{entry_index = Index + 1}, Trace);
+        stop -> {{error, stopped}, R};
+        {release, Asker} -> release_system(R, Index, Asker)
+    end.
+
+%% Runs the `before_entry` function in a process of its own, so that the driver
+%% can take a request to release the system while the function waits. `eta:release/0`
+%% sends that request.
+ask_before(Before, Paused) ->
+    Driver = self(),
+    Tag = make_ref(),
+    {Pid, Mon} = spawn_monitor(fun() -> Driver ! {Tag, Before(Paused)} end),
+    receive
+        {Tag, Answer} ->
+            demonitor(Mon, [flush]),
+            case Answer of
+                continue -> continue;
+                stop -> stop;
+                release -> {release, none}
+            end;
+        {'$eta_release', From, Ref} ->
+            demonitor(Mon, [flush]),
+            {release, {From, Ref, Pid}};
+        {'DOWN', Mon, process, Pid, Reason} ->
+            error({before_entry_failed, Reason})
+    end.
+
+%% Hands the system to the real scheduler. The clock switches to real time, the
+%% network keeps running with no faults, the disk and the seeded `rand` stop, and
+%% every process resumes. The driver then waits for `eta:stop/0`, because the
+%% harness state can hold resources that the driver owns, such as ETS tables,
+%% and `terminate/1` needs them.
+release_system(R = #r{mod = Mod, sut = Sut, sched = Sched}, Index, Asker) ->
+    Procs = eta_sched:procs(Sched),
+    Labels = eta_log:labels(),
+    _ = eta_log:log(released),
+    ok = no_faults(eta_net:running()),
+    ok = eta_disk:stop(),
+    ok = eta_rand:stop(),
+    Converted = eta_time:realtime(),
+    ok = eta_sched:release(Sched),
+    Released = #{
+        driver => self(),
+        mod => Mod,
+        opts => R#r.opts,
+        sut => Sut,
+        procs => Procs,
+        labels => Labels,
+        seed => R#r.seed,
+        index => Index,
+        steps => R#r.steps,
+        ops => R#r.ops,
+        timers => Converted
+    },
+    true = ets:insert(?PAUSED, {released, Released}),
+    %% The process of the `before_entry' function ends after the release is
+    %% recorded, so that a watcher of that process finds the released system.
+    _ = on_release(maps:get(on_release, R#r.opts, undefined), Released),
+    case Asker of
+        {From, Ref, Pid} ->
+            exit(Pid, kill),
+            From ! {Ref, released};
+        none ->
+            ok
+    end,
+    receive
+        {'$eta_stop', StopFrom, StopRef} ->
+            Answer =
+                try Mod:terminate(Sut) of
+                    _ -> ok
+                catch
+                    Class:Reason -> {Class, Reason}
+                end,
+            true = ets:delete(?PAUSED, released),
+            StopFrom ! {StopRef, Answer},
+            {released, R}
+    end.
+
+on_release(undefined, _Released) -> ok;
+on_release(Fun, Released) -> Fun(Released).
+
+no_faults(true) -> eta_net:set_policy(#{drop_p => 0.0, delay_p => 0.0, busy_p => 0.0});
+no_faults(false) -> ok.
+
+-if(?DOCATTRS).
+-doc """
+Returns the description of a system that a paused replay handed to the real
+scheduler, or `undefined`. The description has the keys of `paused/0` without
+`sched`, `entry` and `remaining`, and these keys:
+
+| Key | Value |
+|---|---|
+| `driver` | The process of the replay. The process waits for `eta:stop/0`. |
+| `procs` | The processes of the system, by the id that the scheduler gave them. |
+| `labels` | The labels of the processes, by id. |
+| `timers` | The number of timers that the clock converted to `erlang` timers. |
+""".
+-endif.
+-spec released() -> undefined | map().
+released() ->
+    try ets:lookup(?PAUSED, released) of
+        [{released, Released}] -> Released;
+        [] -> undefined
+    catch
+        error:badarg -> undefined
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Stops a released system. The process of the replay calls `terminate/1` of the
+harness, stops the clock and the network, and exits. The function returns when
+that process has exited.
+
+Returns `ok`, `{error, not_released}` when no system is released, or
+`{error, {terminate, Class, Reason}}` when `terminate/1` raised.
+""".
+-endif.
+-spec stop_released() -> ok | {error, not_released | {terminate, atom(), term()}}.
+stop_released() ->
+    case released() of
+        undefined ->
+            {error, not_released};
+        #{driver := Driver} ->
+            Ref = monitor(process, Driver),
+            Driver ! {'$eta_stop', self(), Ref},
+            Answer =
+                receive
+                    {Ref, ok} -> ok;
+                    {Ref, {Class, Reason}} -> {error, {terminate, Class, Reason}};
+                    {'DOWN', Ref, process, Driver, _} -> ok
+                end,
+            receive
+                {'DOWN', Ref, process, Driver, _} -> Answer
+            after 10000 -> Answer
+            end
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Returns the state of a replay that waits before an entry of its trace, or
+`undefined` when no replay waits.
+
+A replay waits while the function of its option `before_entry` runs. During the
+wait every process of the system is suspended, and the scheduler and the
+harness state do not change. `eta` reads this state.
+
+| Key | Value |
+|---|---|
+| `mod` | The harness module. |
+| `opts` | The options of the run. |
+| `sut` | The harness state. |
+| `sched` | The scheduler. |
+| `seed` | The seed. |
+| `index` | The number of entries that have applied. |
+| `entry` | The next entry. |
+| `remaining` | The number of entries after the next entry. |
+| `steps`, `ops` | The numbers of steps and operations so far. |
+| `clock_ms` | The simulated clock. |
+""".
+-endif.
+-spec paused() -> undefined | map().
+paused() ->
+    try ets:lookup(?PAUSED, paused) of
+        [{paused, Paused}] -> Paused;
+        [] -> undefined
+    catch
+        error:badarg -> undefined
+    end.
+
+%% The table belongs to the process that drives the replay, so the table goes
+%% away with that process.
+publish_paused(R, #{index := Index, entry := Entry, remaining := Remaining}) ->
+    case ets:info(?PAUSED, name) of
+        undefined -> ?PAUSED = ets:new(?PAUSED, [named_table, public, set]);
+        _ -> ok
+    end,
+    true = ets:insert(
+        ?PAUSED,
+        {paused, #{
+            driver => self(),
+            mod => R#r.mod,
+            opts => R#r.opts,
+            sut => R#r.sut,
+            sched => R#r.sched,
+            seed => R#r.seed,
+            index => Index,
+            entry => Entry,
+            remaining => Remaining,
+            steps => R#r.steps,
+            ops => R#r.ops,
+            clock_ms => eta_time:now_ms()
+        }}
+    ),
+    ok.
+
+forget_paused() ->
+    case ets:info(?PAUSED, owner) =:= self() of
+        true ->
+            ets:delete(?PAUSED),
+            ok;
+        false ->
+            ok
+    end.
+
+replay_next(R = #r{sched = Sched}, [Entry | Rest]) ->
     ok = pin(Sched, created(Entry)),
     replay_entry(R, action(Entry), Rest).
 
@@ -1460,9 +1776,11 @@ harness_labels(Mod, Sut) ->
         false ->
             #{};
         true ->
-            case catch Mod:labels(Sut) of
+            try Mod:labels(Sut) of
                 Map when is_map(Map) -> Map;
                 _ -> #{}
+            catch
+                _:_ -> #{}
             end
     end.
 
@@ -1476,12 +1794,25 @@ harness_labels(Mod, Sut) ->
 %% rule that `check/1` may not talk to it holds for this one too.
 safe_check_final(Mod, Settled, Sut, Timeout) ->
     {Pid, MRef} =
-        spawn_monitor(fun() -> exit({checked, catch Mod:check_final(Settled, Sut)}) end),
+        spawn_monitor(fun() ->
+            exit({checked, caught(fun() -> Mod:check_final(Settled, Sut) end)})
+        end),
     collect_check(Pid, MRef, Timeout).
 
 safe_check(Mod, Sut, Timeout) ->
-    {Pid, MRef} = spawn_monitor(fun() -> exit({checked, catch Mod:check(Sut)}) end),
+    {Pid, MRef} = spawn_monitor(fun() -> exit({checked, caught(fun() -> Mod:check(Sut) end)}) end),
     collect_check(Pid, MRef, Timeout).
+
+%% The value of `Fun()`, or of `catch Fun()` for an exception: the thrown term,
+%% `{'EXIT', {Reason, Stack}}` for an error and `{'EXIT', Reason}` for an exit.
+caught(Fun) ->
+    try
+        Fun()
+    catch
+        throw:Term -> Term;
+        error:Reason:Stack -> {'EXIT', {Reason, Stack}};
+        exit:Reason -> {'EXIT', Reason}
+    end.
 
 collect_check(Pid, MRef, Timeout) ->
     receive
@@ -1503,6 +1834,22 @@ collect_check(Pid, MRef, Timeout) ->
 %% Teardown
 %% ---------------------------------------------------------------------------
 
+finish(released, R) ->
+    #{
+        outcome => released,
+        seed => R#r.seed,
+        trace => lists:reverse(R#r.trace),
+        steps => R#r.steps,
+        ops => R#r.ops,
+        clock_ms => eta_time:now_ms(),
+        skipped => R#r.skipped,
+        modules_loaded => [],
+        stray_timers => 0,
+        net => #{},
+        disk => #{},
+        rand => #{},
+        sched => #{}
+    };
 finish(Outcome, R) ->
     #r{mod = Mod, sut = Sut, sched = Sched, trace = Trace} = R,
     %% `eta_sched:run/3` makes this check when it ends. This module steps the
@@ -1525,6 +1872,7 @@ finish(Outcome, R) ->
     %% supply it — with its own state in hand. Doing it here keeps every callback
     %% off the hot path.
     ok = eta_log:register_labels(collect_labels(Mod, Sut, Sched)),
+    ok = eta_log:register_procs(eta_sched:procs(Sched)),
     %% Everything logged after this ran on the *real* scheduler, because
     %% `release/1` resumes every suspended process. It is real, it is
     %% nondeterministic, and it is not part of the run. `eta_log` hides it by
@@ -1533,7 +1881,12 @@ finish(Outcome, R) ->
     %% Release before terminate: the system has to be running again before it can
     %% be shut down, or terminate/1 waits on processes that cannot answer.
     ok = eta_sched:release(Sched),
-    catch Mod:terminate(Sut),
+    _ =
+        try
+            Mod:terminate(Sut)
+        catch
+            _:_ -> ok
+        end,
     #{
         outcome => Outcome,
         seed => R#r.seed,

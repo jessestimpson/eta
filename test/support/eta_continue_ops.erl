@@ -15,7 +15,13 @@
 client(Script) ->
     Flag = process_flag(trap_exit, true),
     {ok, Server} = gen_server:start_link(eta_continue_server, Script, []),
-    true = ets:insert(eta_continue, {answer, catch gen_server:call(Server, ping)}),
+    Answer =
+        try
+            gen_server:call(Server, ping)
+        catch
+            exit:Reason -> {'EXIT', Reason}
+        end,
+    true = ets:insert(eta_continue, {answer, Answer}),
     true = exit(Server, shutdown),
     receive
         {'EXIT', Server, Why} -> true = ets:insert(eta_continue, {exit, Why})

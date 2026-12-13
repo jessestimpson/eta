@@ -98,7 +98,11 @@ terminate(#{dir := Dir, log := Log, procs := Procs}) ->
     %% An operation that the run did not step would run now, after the table
     %% and the files are gone.
     lists:foreach(fun(Pid) -> exit(Pid, kill) end, Procs),
-    catch ets:delete(Log),
+    try
+        ets:delete(Log)
+    catch
+        _:_ -> ok
+    end,
     _ = file:del_dir_r(Dir),
     ok.
 

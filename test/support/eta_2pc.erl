@@ -24,7 +24,7 @@
 %%   only the coordinator's prepare timeout can resolve the transaction. Under a
 %%   frozen clock the run would deadlock; it is the idle callback that unblocks it.
 
--export([init/2, processes/1, generate/2, execute/2, check/1, terminate/1, labels/1]).
+-export([init/2, processes/1, generate/2, execute/2, check/1, terminate/1, labels/1, describe/1, describe_op/1]).
 
 -define(PARTICIPANTS, 3).
 
@@ -93,6 +93,45 @@ init(Seed, Config) ->
         lazy => maps:get(lazy, Config, false)
     }}.
 
+%% The workload for `eta_explore`. It reads the same config keys as `init/2`.
+describe(Config) ->
+    N = maps:get(participants, Config, ?PARTICIPANTS),
+    Mode = maps:get(mode, Config, correct),
+    Plan = maps:get(plan, Config, random),
+    Sentences = [
+        io_lib:format("A coordinator and ~b participants run two-phase commit.", [N]),
+        "Each operation starts a client that submits one transaction to the coordinator.",
+        plan_sentence(Plan),
+        mode_sentence(Mode),
+        "Invariant: all participants reach the same decision for a transaction."
+    ],
+    #{
+        title => title(Mode),
+        text => iolist_to_binary(lists:join(" ", [S || S <- Sentences, S =/= ""])),
+        facts => #{participants => N, mode => Mode, plan => Plan}
+    }.
+
+title(correct) -> <<"Two-phase commit">>;
+title(Mode) -> <<"Planted bug: ", (atom_to_binary(Mode))/binary>>.
+
+plan_sentence(random) -> "Votes are random: 70% yes, 20% no, 10% no vote (the coordinator times out).";
+plan_sentence(Plan) -> io_lib:format("Votes are fixed: ~p.", [Plan]).
+
+%% One line for an operation. It names only the votes that are not yes, because
+%% those votes decide the outcome of the transaction.
+describe_op({run_tx, TxId, Plan}) ->
+    case [vote_text(Index, Vote) || {Index, Vote} <- Plan, Vote =/= yes] of
+        [] -> io_lib:format("Transaction ~b: all participants vote yes", [TxId]);
+        Others -> io_lib:format("Transaction ~b: ~s", [TxId, lists:join(", ", Others)])
+    end.
+
+vote_text(Index, no) -> io_lib:format("participant ~b votes no", [Index]);
+vote_text(Index, stall) -> io_lib:format("participant ~b does not vote", [Index]).
+
+mode_sentence(correct) -> "";
+mode_sentence(first_vote_wins) -> "The coordinator decides on the first vote, so the invariant can fail.";
+mode_sentence(Mode) -> io_lib:format("Mode: ~p.", [Mode]).
+
 processes(#{coordinator := Coordinator, participants := Participants, clients := Clients}) ->
     [Coordinator | [P || {_Index, P} <- Participants]] ++ Clients.
 
@@ -149,7 +188,7 @@ execute({run_tx, TxId, Plan}, Sut = #{tab := Tab, coordinator := Coordinator, la
     _ = maybe_touch_lazy(Lazy, TxId),
 
     Client = eta_run:spawn_op(fun() ->
-        Result = gen_server:call(Coordinator, {run_tx, TxId}, infinity),
+        Result = eta_2pc_coordinator:run_tx(Coordinator, TxId),
         ets:insert(Tab, {{client, TxId}, Result})
     end),
 
@@ -189,7 +228,11 @@ terminate(Sut = #{coordinator := Coordinator, participants := Participants, tab 
     [exit(C, kill) || C <- maps:get(clients, Sut)],
     [stop(P) || {_Index, P} <- Participants],
     stop(Coordinator),
-    catch ets:delete(Tab),
+    try
+        ets:delete(Tab)
+    catch
+        _:_ -> ok
+    end,
     ok.
 
 %% ---------------------------------------------------------------------------
@@ -225,5 +268,9 @@ participant_indexes(Tab, TxId) ->
     lists:usort([Index || {{state, T, Index}, _} <- ets:tab2list(Tab), T =:= TxId]).
 
 stop(Pid) ->
-    catch gen_server:stop(Pid),
+    try
+        gen_server:stop(Pid)
+    catch
+        _:_ -> ok
+    end,
     ok.

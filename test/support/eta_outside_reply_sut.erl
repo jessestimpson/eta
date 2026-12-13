@@ -166,7 +166,13 @@ outside_call_cases() ->
         {service, count_outside(Info, [])},
         {exits, count_outside(Info, [], exit)},
         {owned, count_outside(fun() -> pong = gen_server:call(Owned, ping) end, [Owned])},
-        {dead, count_outside(fun() -> _ = catch gen_server:call(Dead, ping) end, [])},
+        {dead, count_outside(fun() ->
+            try
+                gen_server:call(Dead, ping)
+            catch
+                _:_ -> ok
+            end
+        end, [])},
         {cast, count_outside(fun() -> ok = gen_server:cast(Unowned, ping) end, [])},
         {unowned, count_outside(fun() -> pong = gen_server:call(Unowned, ping) end, [])},
         {transformed,
