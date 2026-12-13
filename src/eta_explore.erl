@@ -97,12 +97,21 @@ module, so the module must be compiled with `debug_info`. The run option
 A record name and size that two modules define with different fields prints as
 a tuple.
 
+An Elixir struct prints as `%Name{field: value}`, such as
+`%Peace.Msg{body: %Peace.Vote{yes: true}, from: n1}`. A struct needs no
+definition, so the option `records` does not apply to it. The fields are in
+alphabetical order. The other terms keep the Erlang syntax.
+
 The label of a message row is the tag of the message. When the message is a
 record, and exactly one field of the record holds another record, the label
 also names the inner record. A message `#envelope{to = n2, body = #vote{}}`
 therefore has the label `envelope: vote`. A record with no field that holds a
 record, or with two or more such fields, has only its tag as the label. For a
 `gen_server` cast or call, the rule applies to the request.
+
+A message that is an Elixir struct has the name of the struct as its label. The
+rule for an inner record applies to structs too: a message
+`%Peace.Msg{body: %Peace.Vote{}}` has the label `Peace.Msg: Peace.Vote`.
 
 ## State
 
@@ -111,9 +120,15 @@ A module publishes its state with the attribute `-eta_observe`. See
 the selected row. The table marks the keys that changed in the selected action
 of the driver. A click on a cell lists every change of that key.
 
+The table has one row for each field of the state. A map gives one field for
+each key. A record gives one field for each record field. A record that is the
+value of a key of a map gives one field `Key.field` for each record field. The
+reader shows and hides fields with the control "Fields", and the page shows a
+state row only when a shown field changed.
+
 The run option `log_view` takes a function of 1 argument. The recording has
-the result of the function on the published state. Return a map with a small
-term for each key, so that the table has one row for each key:
+the result of the function on the published state. Use it to record a smaller
+term for a large state:
 
 ```erlang
 Opts#{log_view => fun(#{core := Core}) -> #{role => role(Core), epoch => epoch(Core)} end}
@@ -152,7 +167,7 @@ its initial call, if the process was alive at the end of the run.
 -endif.
 
 -export([record/3, recording/1, recording/3, focus/2, html/1, write/2]).
--export([label/3, data/1, record_defs/1]).
+-export([label/3, data/1, record_defs/1, print_structs/3]).
 
 -export_type([recording/0]).
 
@@ -223,7 +238,9 @@ build(Mod, Opts, Result) ->
     ByPid = maps:from_list([{Pid, maps:get(Id, Index)} || {Id, Pid} <- maps:to_list(Procs)]),
     Entries = clock_first([E || E = #{simulated := true} <- eta_log:profile(), keep(E)], []),
     #{
-        meta => (meta(Result))#{workload => workload(Mod, maps:get(config, Opts, #{}))},
+        meta => (meta(Result))#{
+            workload => workload(Mod, maps:get(config, Opts, #{})), harness => harness(Mod)
+        },
         cols => [
             #{name => <<"outside">>, id => <<"the driver, or a process outside the run">>}
             | cols(Ids)
@@ -493,12 +510,47 @@ with_created([Row = #{k := o} | Rows], [], Done) ->
 with_created([Row | Rows], Created, Done) ->
     with_created(Rows, Created, [Row | Done]).
 
+harness(Mod) when is_atom(Mod), Mod =/= undefined -> atom_to_binary(Mod);
+harness(_Mod) -> null.
+
 %% A state is a list of pairs of a key and a value. A map gives one pair for each
-%% key, in the order of the keys. Any other term gives one pair.
+%% key, in the order of the keys. A record gives one pair for each field. A value
+%% of a map that is a record gives one pair for each field, with the key
+%% `Key.field`. Any other term gives one pair.
+state(State = #{'__struct__' := Name}) when is_atom(Name) ->
+    {ok, Fields} = record_fields(State),
+    [[atom_to_binary(Field), text(Value)] || {Field, Value} <- Fields];
 state(State) when is_map(State) ->
-    [[text(Key), text(Value)] || {Key, Value} <- lists:sort(maps:to_list(State))];
+    lists:append([fields(text(Key), Value) || {Key, Value} <- lists:sort(maps:to_list(State))]);
 state(State) ->
-    [[<<"state">>, text(State)]].
+    case record_fields(State) of
+        {ok, Fields} -> [[atom_to_binary(Field), text(Value)] || {Field, Value} <- Fields];
+        error -> [[<<"state">>, text(State)]]
+    end.
+
+fields(Key, Value) ->
+    case record_fields(Value) of
+        {ok, Fields} ->
+            [
+                [<<Key/binary, ".", (atom_to_binary(Field))/binary>>, text(V)]
+             || {Field, V} <- Fields
+            ];
+        error ->
+            [[Key, text(Value)]]
+    end.
+
+%% The fields of a tuple that matches a record definition, in the order of the
+%% definition.
+record_fields(Term = #{'__struct__' := Name}) when is_atom(Name) ->
+    {ok, lists:sort(maps:to_list(maps:remove('__struct__', Term)))};
+record_fields(Term) when is_tuple(Term), tuple_size(Term) > 1, is_atom(element(1, Term)) ->
+    Key = {element(1, Term), tuple_size(Term) - 1},
+    case get(?RECORDS) of
+        #{Key := Names} -> {ok, lists:zip(Names, tl(tuple_to_list(Term)))};
+        _ -> error
+    end;
+record_fields(_Term) ->
+    error.
 
 message_row(#{from := From, to := To, tag := Tag, msg := Msg, fate := Fate}, Ctx) ->
     Row = #{k => m, a => col(From, Ctx), b => col(To, Ctx), g => label(Tag, Msg), t => text(Msg)},
@@ -530,9 +582,10 @@ text(Term) ->
         false -> iolist_to_binary(io_lib:format("~0P", [Term, ?DEPTH]))
     end.
 
-%% The label of a message is its tag. When the payload of the message is a
-%% record, and exactly one field of the record holds another record, the label
-%% also names that record, as in `peace_msg: propose`. The payload of a
+%% The label of a message is its tag, or the name of the struct when the payload
+%% is an Elixir struct. When the payload is a record or a struct, and exactly one
+%% field holds another record or struct, the label also names that record or
+%% struct, as in `peace_msg: propose`. The payload of a
 %% `gen_server` cast or call is the request that it carries.
 label(Tag, Msg) ->
     case get(?RECORDS) of
@@ -544,24 +597,46 @@ label(Tag, Msg) ->
 -doc false.
 -spec label(term(), term(), #{{atom(), non_neg_integer()} => [atom()]}) -> binary().
 label(Tag, Msg, Defs) ->
-    case inner_record(payload(Msg), Defs) of
-        {ok, Inner} -> <<(text(Tag))/binary, ": ", (atom_to_binary(Inner))/binary>>;
-        none -> text(Tag)
+    Payload = payload(Msg),
+    Outer =
+        case Payload of
+            #{'__struct__' := Name} when is_atom(Name) -> struct_name(Name);
+            _ -> text(Tag)
+        end,
+    case inner_record(Payload, Defs) of
+        {ok, Inner} -> <<Outer/binary, ": ", Inner/binary>>;
+        none -> Outer
     end.
 
 payload({'$gen_cast', Request}) -> Request;
 payload({'$gen_call', _From, Request}) -> Request;
 payload(Msg) -> Msg.
 
+%% The name of the one record or struct in the fields of a record or a struct.
 inner_record(Term, Defs) ->
-    case is_record_term(Term, Defs) of
-        true ->
-            case [element(1, F) || F <- tl(tuple_to_list(Term)), is_record_term(F, Defs)] of
+    case fields_of(Term, Defs) of
+        {ok, Values} ->
+            case [Name || V <- Values, {ok, Name} <- [named(V, Defs)]] of
                 [Inner] -> {ok, Inner};
                 _ -> none
             end;
-        false ->
+        none ->
             none
+    end.
+
+fields_of(Term = #{'__struct__' := Name}, _Defs) when is_atom(Name) ->
+    {ok, maps:values(maps:remove('__struct__', Term))};
+fields_of(Term, Defs) ->
+    case is_record_term(Term, Defs) of
+        true -> {ok, tl(tuple_to_list(Term))};
+        false -> none
+    end.
+
+named(#{'__struct__' := Name}, _Defs) when is_atom(Name) -> {ok, struct_name(Name)};
+named(Term, Defs) ->
+    case is_record_term(Term, Defs) of
+        true -> {ok, atom_to_binary(element(1, Term))};
+        false -> none
     end.
 
 is_record_term(Term, Defs) when is_tuple(Term), tuple_size(Term) > 1, is_atom(element(1, Term)) ->
@@ -570,8 +645,11 @@ is_record_term(_Term, _Defs) ->
     false.
 
 %% Prints a term on one line. A tuple whose first element and size match a known
-%% record prints as that record.
+%% record prints as that record. An Elixir struct prints as `%Name{field: value}`.
 print(Term) ->
+    print_structs(Term, fun print_plain/1, fun print_plain/1).
+
+print_plain(Term) ->
     case get(?RECORDS) of
         Defs when is_map(Defs), map_size(Defs) > 0 ->
             Fun = fun(Name, Arity) -> maps:get({Name, Arity}, Defs, no) end,
@@ -584,6 +662,65 @@ print(Term) ->
             ]);
         _ ->
             io_lib:format("~0tP", [Term, ?DEPTH])
+    end.
+
+%% Prints `Term` with `Print`, with each Elixir struct printed as
+%% `%Name{field: value}`. `io_lib_pretty` prints a struct as a map, so each struct
+%% is replaced by a new reference before the print, and the printed reference is
+%% replaced by the struct text after it. `Line` prints the values of the fields
+%% of a struct, on one line. `eta` prints with this function too.
+-if(?DOCATTRS).
+-doc false.
+-endif.
+-spec print_structs(term(), fun((term()) -> iodata()), fun((term()) -> iodata())) ->
+    unicode:chardata().
+print_structs(Term, Print, Line) ->
+    case hide_structs(Term, []) of
+        {_, []} ->
+            Print(Term);
+        {Plain, Hidden} ->
+            Text = unicode:characters_to_binary(Print(Plain)),
+            lists:foldl(
+                fun({Ref, Struct}, Acc) ->
+                    string:replace(Acc, ref_to_list(Ref), struct_text(Struct, Line), all)
+                end,
+                Text,
+                Hidden
+            )
+    end.
+
+%% Replaces each struct that is not inside another struct with a new reference.
+%% The structs inside a struct are printed with the struct.
+hide_structs(Term = #{'__struct__' := Name}, Hidden) when is_atom(Name) ->
+    Ref = make_ref(),
+    {Ref, [{Ref, Term} | Hidden]};
+hide_structs([H | T], Hidden0) ->
+    {H1, Hidden1} = hide_structs(H, Hidden0),
+    {T1, Hidden2} = hide_structs(T, Hidden1),
+    {[H1 | T1], Hidden2};
+hide_structs(Term, Hidden0) when is_tuple(Term) ->
+    {List, Hidden} = hide_structs(tuple_to_list(Term), Hidden0),
+    {list_to_tuple(List), Hidden};
+hide_structs(Term, Hidden0) when is_map(Term) ->
+    {Pairs, Hidden} = hide_structs(maps:to_list(Term), Hidden0),
+    {maps:from_list(Pairs), Hidden};
+hide_structs(Term, Hidden) ->
+    {Term, Hidden}.
+
+struct_text(Struct = #{'__struct__' := Name}, Line) ->
+    Fields = [
+        [atom_to_binary(Field), ": ", print_structs(Value, Line, Line)]
+     || {Field, Value} <- lists:sort(maps:to_list(maps:remove('__struct__', Struct))),
+        is_atom(Field)
+    ],
+    ["%", struct_name(Name), "{", lists:join(", ", Fields), "}"].
+
+%% The name of a struct as Elixir writes it: `Peace.Msg` for the module
+%% `'Elixir.Peace.Msg'`, and `:name` for an Erlang module.
+struct_name(Name) ->
+    case atom_to_binary(Name) of
+        <<"Elixir.", Short/binary>> -> Short;
+        Other -> <<":", Other/binary>>
     end.
 
 %% The record definitions of the modules, as a map from {Name, number of fields}

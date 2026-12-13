@@ -209,6 +209,38 @@ defmodule EtaExploreTest do
 
       assert [%{k: :v, p: 1, s: [["epoch", "0"], ["leader", "undefined"]]}] = recording.rows
     end
+
+    test "a record in a state is a row with one pair for each field" do
+      :ok = :eta_log.trace(:messages)
+      :ok = :eta_log.label(:"$eta")
+      :ok = :eta_log.register_procs(%{0 => self(), 1 => self()})
+      :ok = :eta_log.register_labels(%{0 => :server, 1 => :other})
+      # The record `st` of eta_observe_sut has the fields epoch, leader and scratch.
+      :ok = :eta_log.view(fn %{epoch: e, leader: l} -> %{core: {:st, e, l, []}, n: 1} end)
+      :ok = :eta_log.state(0, observed())
+      :ok = :eta_log.view(fn %{epoch: e, leader: l} -> {:st, e, l, []} end)
+      :ok = :eta_log.state(1, observed())
+
+      recording = @explore.recording(%{outcome: :ok})
+
+      assert [
+               %{
+                 k: :v,
+                 s: [
+                   ["core.epoch", "0"],
+                   ["core.leader", "undefined"],
+                   ["core.scratch", "[]"],
+                   ["n", "1"]
+                 ]
+               },
+               %{k: :v, s: [["epoch", "0"], ["leader", "undefined"], ["scratch", "[]"]]}
+             ] = recording.rows
+
+      none = @explore.recording(:undefined, %{records: :none}, %{outcome: :ok})
+
+      assert [%{s: [["core", "{st,0,undefined,[]}"], ["n", "1"]]}, %{s: [["state", _]]}] =
+               none.rows
+    end
   end
 
   test "a record with one field that holds a record is labelled by both records" do
@@ -221,6 +253,66 @@ defmodule EtaExploreTest do
     assert @explore.label(:pair, {:pair, {:vote, true}, {:vote, false}}, defs) == "pair"
     assert @explore.label(:vote, {:vote, true}, defs) == "vote"
     assert @explore.label(:envelope, {:envelope, :n2, {:vote, true}}, %{}) == "envelope"
+  end
+
+  describe "Elixir structs" do
+    defmodule Vote do
+      defstruct [:yes]
+    end
+
+    defmodule Msg do
+      defstruct [:from, :body]
+    end
+
+    defp one_line(term), do: :io_lib.format(~c"~0tP", [term, 40])
+
+    test "a struct prints as %Name{field: value}, inside other terms and inside a struct" do
+      msg = %Msg{from: :n1, body: %Vote{yes: true}}
+
+      assert IO.iodata_to_binary(
+               @explore.print_structs({:cast, [msg, 1]}, &one_line/1, &one_line/1)
+             ) ==
+               "{cast,[%EtaExploreTest.Msg{body: %EtaExploreTest.Vote{yes: true}, from: n1},1]}"
+
+      assert IO.iodata_to_binary(@explore.print_structs(%{a: 1}, &one_line/1, &one_line/1)) ==
+               "\#{a => 1}"
+    end
+
+    test "a message that is a struct is labelled by the struct and its one inner struct" do
+      msg = %Msg{from: :n1, body: %Vote{yes: true}}
+      assert @explore.label(:unknown, msg, %{}) == "EtaExploreTest.Msg: EtaExploreTest.Vote"
+
+      assert @explore.label(:"$gen_cast", {:"$gen_cast", msg}, %{}) ==
+               "EtaExploreTest.Msg: EtaExploreTest.Vote"
+
+      assert @explore.label(:unknown, %Vote{yes: true}, %{}) == "EtaExploreTest.Vote"
+
+      defs = %{{:envelope, 1} => [:body]}
+
+      assert @explore.label(:envelope, {:envelope, %Vote{yes: false}}, defs) ==
+               "envelope: EtaExploreTest.Vote"
+    end
+
+    test "a struct in a state is a row with one pair for each field" do
+      :ok = :eta_log.trace(:messages)
+      :ok = :eta_log.label(:"$eta")
+      :ok = :eta_log.register_procs(%{0 => self(), 1 => self()})
+      :ok = :eta_log.register_labels(%{0 => :server, 1 => :other})
+      :ok = :eta_log.view(fn %{epoch: e} -> %{core: %Vote{yes: e}} end)
+      :ok = :eta_log.state(0, observed())
+      :ok = :eta_log.view(fn %{epoch: e} -> %Msg{from: e, body: %Vote{yes: true}} end)
+      :ok = :eta_log.state(1, observed())
+
+      recording = @explore.recording(%{outcome: :ok})
+
+      assert [
+               %{k: :v, s: [["core.yes", "0"]]},
+               %{
+                 k: :v,
+                 s: [["body", "%EtaExploreTest.Vote{yes: true}"], ["from", "0"]]
+               }
+             ] = recording.rows
+    end
   end
 
   test "focus/2 names the columns of the given processes" do

@@ -737,12 +737,16 @@ text(Value) ->
     end.
 
 %% A term over several lines, indented by 2 spaces. A tuple whose first element
-%% and size match a record of a loaded module prints as that record.
+%% and size match a record of a loaded module prints as that record. An Elixir
+%% struct prints as `%Name{field: value}`, on one line.
 pretty(Term, Defs) ->
     Fun = fun(Name, Arity) -> maps:get({Name, Arity}, Defs, no) end,
-    io_lib_pretty:print(Term, [
-        {column, 3}, {line_length, 100}, {depth, 40}, {encoding, unicode}, {record_print_fun, Fun}
-    ]).
+    Opts = [{depth, 40}, {encoding, unicode}, {record_print_fun, Fun}],
+    eta_explore:print_structs(
+        Term,
+        fun(T) -> io_lib_pretty:print(T, [{column, 3}, {line_length, 100} | Opts]) end,
+        fun(T) -> io_lib_pretty:print(T, [{column, 1}, {line_length, 1 bsl 30} | Opts]) end
+    ).
 
 %% Text in lines of at most `Width' characters, broken at spaces.
 wrap(Text, Width) ->
