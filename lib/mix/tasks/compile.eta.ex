@@ -18,7 +18,7 @@ defmodule Mix.Tasks.Compile.Eta do
         [
           # ...
           compilers: Mix.compilers() ++ if(Mix.env() == :dst, do: [:eta], else: []),
-          deps: [{:eta, "~> 0.1", only: :dst}]
+          deps: [{:eta, "~> 0.2", only: :dst}]
         ]
       end
 

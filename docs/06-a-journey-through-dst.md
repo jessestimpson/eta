@@ -378,7 +378,11 @@ init(_Seed, Config) ->
 terminate(#{tab := Tab, replicas := Replicas, clients := Clients}) ->
     [exit(C, kill) || C <- Clients],
     [abd_replica:stop(P) || P <- Replicas],
-    catch ets:delete(Tab),
+    try
+        ets:delete(Tab)
+    catch
+        _:_ -> ok
+    end,
     ok.
 
 %% ---------------------------------------------------------------------------
@@ -540,8 +544,23 @@ RESULT:
   stray_timers: 0,
   modules_loaded: [],
   net: %{},
-  sched: %{processes: 23, exited: 20, adopted_late: 0, timeouts: 0, steps: 103},
-  trace_length: 123
+  disk: %{},
+  rand: %{streams: 0, draws: 0, unmanaged: 0},
+  sched: %{
+    processes: 23,
+    exited: 20,
+    adopted_late: 0,
+    timeouts: 0,
+    steps: 103,
+    ran_on: 0,
+    outside_calls: 0,
+    pid_reuse: 0,
+    cold_code: [],
+    preempt_points: 0,
+    preemptions: 0,
+    unpinned: 0
+  },
+  trace_length: 124
 }
 ```
 
@@ -647,7 +666,7 @@ traces
 |> Map.values()
 ```
 
-RESULT: `2` and `[[1], [2, 3, 4, 5]]`.
+RESULT: `2` and `[[2, 3, 4, 5], [1]]`.
 
 If this is the first thing you run in an `iex` shell, you will see that there are 2 unique traces,
 instead of 1.
@@ -660,7 +679,7 @@ Here are some potential outputs and what they might mean.
 | Grouping | Meaning |
 |---|---|
 | `[[1, 2, 3, 4, 5]]` | Clean. |
-| `[[1], [2, 3, 4, 5]]` | The **first run** is special. Warm-up or first-touch state. Usually means something is lazily-loaded. |
+| `[[2, 3, 4, 5], [1]]` | The **first run** is special. Warm-up or first-touch state. Usually means something is lazily-loaded. |
 | `[[1, 3], [2], [4, 5]]` | A coin flip on every run. A live leak in the system. Something to debug. |
 
 ### Diagnosing the `code_server` problem
@@ -944,7 +963,7 @@ shrunk = :eta_shrink.shrink(:abd_harness, result.trace, opts6)
 **Use the same options.** `opts6` has `config: %{mode: :no_writeback}`,
 and the shrinker starts a fresh system for every candidate.
 
-RESULT: `original: 35, shrunk: 19, tests: 393, verified: true`, in 457 ms.
+RESULT: `original: 35, shrunk: 15, tests: 302, verified: true`, in 329 ms.
 
 `verified: true` tells you that the search was successful. During the search, a
 candidate is only a recipe, replayed in lenient mode where some steps get skipped.
@@ -979,15 +998,16 @@ passes its invariants but fails `:eta_run.audit/1`, so one assertion on
 Here is the shrunk trace:
 
 ```erlang
-[{op, {partial_write, 1, {v, 1}, [2]}},
- {op, {partial_write, 2, {v, 2}, [3]}},
- {op, {read, 3}}, {op, {read, 4}}, {op, {read, 5}},
+[{op, {partial_write, 1, {v, 1}, [2]}, [3]},
  {step, 3}, {step, 1},
- {op, {read, 6}},
+ {op, {read, 6}, [8]},
  {step, 2}, {step, 3}, {step, 8}, {step, 1},
- {op, {read, 7}},
+ {op, {read, 7}, [9]},
  {step, 2}, {step, 8}, {step, 9}, {step, 2}, {step, 0}, {step, 9}]
 ```
+
+The third element of an `op` entry is the list of scheduler ids of the
+processes that the operation created.
 
 If that means nothing to you, that's the correct reaction.
 
@@ -1168,61 +1188,57 @@ RESULT:
 
 ```
     1  $eta           {op,{partial_write,1,{v,1},[2]}}
-    2  $eta           {op,{partial_write,2,{v,2},[3]}}
-    3  $eta           {op,{read,3}}
-    4  $eta           {op,{read,4}}
-    5  $eta           {op,{read,5}}
-    6  crasher-1      {step,3}
-    7  crasher-1      started
-    8  crasher-1      query_sent
-    9  replica-2      {step,1}
-   10  replica-2      {answered_read,{0,0}}
-   11  $eta           {op,{read,6}}
-   12  replica-3      {step,2}
-   13  replica-3      {answered_read,{0,0}}
-   14  crasher-1      {step,3}
-   15  crasher-1      {quorum_max,{0,0}}
-   16  crasher-1      {crashed_after_writing,{1,1},[2]}
-   17  crasher-1      {finished,{1,1}}
-   18  reader-6       {step,8}
-   19  reader-6       started
-   20  reader-6       query_sent
-   21  replica-2      {step,1}
-   22  replica-2      {applied_write,{1,1},true}
-   23  replica-2      {answered_read,{1,1}}
-   24  $eta           {op,{read,7}}
-   25  replica-3      {step,2}
-   26  replica-3      {answered_read,{0,0}}
-   27  reader-6       {step,8}
-   28  reader-6       {quorum_max,{1,1}}
-   29  reader-6       {returned_without_writeback,{1,1}}
-   30  reader-6       {finished,{1,1}}
-   31  reader-7       {step,9}
-   32  reader-7       started
-   33  reader-7       query_sent
-   34  replica-3      {step,2}
-   35  replica-3      {answered_read,{0,0}}
-   36  replica-1      {step,0}
-   37  replica-1      {answered_read,{0,0}}
-   38  replica-1      {answered_read,{0,0}}
-   39  replica-1      {answered_read,{0,0}}
-   40  reader-7       {step,9}
-   41  reader-7       {quorum_max,{0,0}}
-   42  reader-7       {returned_without_writeback,{0,0}}
-   43  reader-7       {finished,{0,0}}
+    2  crasher-1      {step,3}
+    3  crasher-1      started
+    4  crasher-1      query_sent
+    5  replica-2      {step,1}
+    6  replica-2      {answered_read,{0,0}}
+    7  $eta           {op,{read,6}}
+    8  replica-3      {step,2}
+    9  replica-3      {answered_read,{0,0}}
+   10  crasher-1      {step,3}
+   11  crasher-1      {quorum_max,{0,0}}
+   12  crasher-1      {crashed_after_writing,{1,1},[2]}
+   13  crasher-1      {finished,{1,1}}
+   14  reader-6       {step,8}
+   15  reader-6       started
+   16  reader-6       query_sent
+   17  replica-2      {step,1}
+   18  replica-2      {applied_write,{1,1},true}
+   19  replica-2      {answered_read,{1,1}}
+   20  $eta           {op,{read,7}}
+   21  replica-3      {step,2}
+   22  replica-3      {answered_read,{0,0}}
+   23  reader-6       {step,8}
+   24  reader-6       {quorum_max,{1,1}}
+   25  reader-6       {returned_without_writeback,{1,1}}
+   26  reader-6       {finished,{1,1}}
+   27  reader-7       {step,9}
+   28  reader-7       started
+   29  reader-7       query_sent
+   30  replica-3      {step,2}
+   31  replica-3      {answered_read,{0,0}}
+   32  replica-1      {step,0}
+   33  replica-1      {answered_read,{0,0}}
+   34  replica-1      {answered_read,{0,0}}
+   35  replica-1      {answered_read,{0,0}}
+   36  reader-7       {step,9}
+   37  reader-7       {quorum_max,{0,0}}
+   38  reader-7       {returned_without_writeback,{0,0}}
+   39  reader-7       {finished,{0,0}}
 ```
 
-### How to read 40+ lines
+### How to read 39 lines
 
 Don't! The violation tells you which ones matter.
 
 ```
-earlier: {19, 30, {1, 1}}
-later:   {32, 43, {0, 0}}
+earlier: {15, 26, {1, 1}}
+later:   {28, 39, {0, 0}}
 ```
 
-Those are **line numbers**. Read 19 to 30 for how the earlier read saw `{1,1}`,
-32 to 43 for how the later one missed it, and the `crashed_after_writing` line
+Those are **line numbers**. Read 15 to 26 for how the earlier read saw `{1,1}`,
+28 to 39 for how the later one missed it, and the `crashed_after_writing` line
 above them for why there was anything to miss. Everything else is context you
 can skip until you need it.
 
@@ -1236,9 +1252,9 @@ entirely if you want only what the system did.
 
 ### What it says
 
-Line 16 is a writer that reached exactly 1 replica and died. Line 29 is a reader
-that saw that value and returned it without making it durable. Line 42 is the
-next reader, which didn't see it at all. Line 30 precedes line 32, so those 2
+Line 12 is a writer that reached exactly 1 replica and died. Line 25 is a reader
+that saw that value and returned it without making it durable. Line 38 is the
+next reader, which didn't see it at all. Line 26 precedes line 28, so those 2
 reads are sequential, and the register went backwards.
 
 The counterintuitive part, and the reason this bug survives code review:
@@ -1514,7 +1530,7 @@ File.mkdir_p!("dst/fixtures")
 :eta_run.save_fixture("dst/fixtures/inversion.eta", :abd_harness, s.trace, opts53)
 ```
 
-RESULT: `{39, 19, true}`, then `{:ok, {:violation, %{property: :no_new_old_inversion}}}`.
+RESULT: `{39, 17, true}`, then `{:ok, {:violation, %{property: :no_new_old_inversion}}}`.
 
 Now we can load that fixture into a test.
 

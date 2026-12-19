@@ -595,14 +595,21 @@ RESULT:
   skipped: 0,
   stray_timers: 0,
   modules_loaded: [],
+  rand: %{streams: 0, draws: 0, unmanaged: 0},
   net: %{},
+  disk: %{},
   sched: %{
     processes: 23,
     exited: 20,
     adopted_late: 0,
     timeouts: 0,
     steps: 103,
+    ran_on: 0,
+    outside_calls: 0,
+    pid_reuse: 0,
     cold_code: [],
+    preempt_points: 0,
+    preemptions: 0,
     unpinned: 0
   },
   trace_length: 124

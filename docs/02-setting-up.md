@@ -208,7 +208,7 @@ and:
   end
 
   defp deps do
-    [{:eta, "~> 0.1", only: :dst, runtime: false}]
+    [{:eta, "~> 0.2", only: :dst, runtime: false}]
   end
 
   # The harness and the simulation suite live in dst/, so the ordinary
