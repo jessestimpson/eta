@@ -257,7 +257,7 @@ We suggest setting up a separate build profile called `dst`.
 
 ```elixir
 def deps do
-  [{:eta, "~> 0.1", only: :dst}]
+  [{:eta, "~> 0.2", only: :dst}]
 end
 ```
 

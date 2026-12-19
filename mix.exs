@@ -4,7 +4,7 @@ defmodule Eta.MixProject do
   def project do
     [
       app: :eta,
-      version: "0.1.1",
+      version: "0.2.0",
       elixir: "~> 1.15",
       erlc_paths: erlc_paths(Mix.env()),
       erlc_options: erlc_options(Mix.env()),
