@@ -2119,6 +2119,20 @@ defmodule EtaNetTest do
       assert drained(s) == [:first, :second]
     end
 
+    test "timer skew does not reorder the delayed messages of a channel" do
+      # A delayed message is a timer, and `skew_ms` moves the deadline of a
+      # timer. The delivery of a message is exempt: with it skewed, a message
+      # with a short delay overtakes an earlier message with a long one.
+      :ok = @time.start(%{start_ms: 0, seed: 3, faults: %{skew_ms: 400}})
+      :ok = @net.start(%{seed: 1, policy: %{delay_p: 1.0, max_delay: 50}})
+      s = sink()
+
+      for n <- 1..50, do: @net.send(s, n)
+
+      @time.advance(5_000)
+      assert drained(s) == Enum.to_list(1..50)
+    end
+
     test "nothing overtakes a delayed message on the same node-to-node link, whoever sent it" do
       # Distribution carries everything from one node to another on a single
       # connection, in the order it was handed over. A process sending on

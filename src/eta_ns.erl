@@ -30,6 +30,11 @@ and a process on a simulated node gets a namespace of its own:
 | `persistent_term:put(Key, V)` | stores under `{'$eta_ns', N, Key}` |
 | `persistent_term:get(Key)` | the node's key if it exists, otherwise `Key` |
 
+The `persistent_term` keys of a node last as long as the node.
+`eta_net:kill_node/2` erases the keys of the node that it kills, and
+`eta_net:stop/0` erases the keys of every node. A node that boots again, and the
+next run, start without them, as a VM that starts has no persistent terms.
+
 A lookup that finds nothing in the node's namespace falls through to the VM's. That
 is what lets a process on a simulated node still reach what every node shares:
 `logger`, `code_server`, `application_controller`, and the tables a harness keeps
@@ -70,6 +75,9 @@ network running, every function here is the call it replaces.
     pt_put/2,
     pt_erase/1
 ]).
+
+%% What `eta_net` calls when a node is killed and when the network stops.
+-export([forget_node/1, forget_nodes/0]).
 
 %% ---------------------------------------------------------------------------
 %% Names
@@ -266,6 +274,30 @@ tab(Tab) ->
 -define(NONE, '$eta_ns_none').
 
 key(Node, Key) -> {'$eta_ns', Node, Key}.
+
+-if(?DOCATTRS).
+-doc false.
+-endif.
+%% Erases the `persistent_term` keys of one simulated node. A node that is
+%% killed loses its persistent terms, as a VM that stops does. Without this, a
+%% node that boots again reads the terms of its previous life.
+-spec forget_node(term()) -> ok.
+forget_node(Node) ->
+    _ = [
+        persistent_term:erase(K)
+     || {{'$eta_ns', N, _} = K, _} <- persistent_term:get(), N =:= Node
+    ],
+    ok.
+
+-if(?DOCATTRS).
+-doc false.
+-endif.
+%% Erases the `persistent_term` keys of every simulated node. The nodes of a
+%% network end with the network, so the next run does not read their terms.
+-spec forget_nodes() -> ok.
+forget_nodes() ->
+    _ = [persistent_term:erase(K) || {{'$eta_ns', _, _} = K, _} <- persistent_term:get()],
+    ok.
 
 -if(?DOCATTRS).
 -doc "`persistent_term:get/1`: the caller's namespace first, then the VM's.".

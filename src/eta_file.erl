@@ -20,8 +20,8 @@ would return.
 
 While a simulated disk is running, `write_file/2,3`, `delete/1` and `rename/2`
 go through `eta_disk`, so a crash can lose what they did. For the same reason,
-`eta_transform` points the `write_file` function of `prim_file` at
-`write_file/2`.
+`eta_transform` points the `write_file`, `delete` and `rename` functions of
+`prim_file` at the functions of the same name here.
 
 *This documentation is LLM-generated. See the AI disclosure in `README.md`.*
 """.

@@ -97,6 +97,9 @@ concurrently in the same node.
     disarm_after/2
 ]).
 
+%% The delivery of a delayed message. See `deliver_after/3`.
+-export([deliver_after/3]).
+
 %% What eta_transform rewrites `timer:sleep/1` to.
 -export([
     sleep/1
@@ -387,22 +390,54 @@ universal_time() ->
 send_after(Time, Dest, Msg) ->
     send_after(Time, Dest, Msg, []).
 
--spec send_after(non_neg_integer(), pid() | atom(), term(), list()) -> reference().
+-spec send_after(integer(), pid() | atom(), term(), list()) -> reference().
 send_after(Time, Dest, Msg, Opts) ->
     case running() of
         false -> erlang:send_after(Time, Dest, Msg, Opts);
-        true -> insert_timer(Time, Dest, Msg, send)
+        true -> insert_timer(relative(Time, Opts), Dest, Msg, send)
+    end.
+
+-if(?DOCATTRS).
+-doc """
+Sends `Msg` to `Dest` after exactly `Time` milliseconds: a timer that the fault
+policy does not touch.
+
+`eta_net` delivers a delayed message with this function. The network has chosen
+the time of the delivery, and has placed it after every earlier delivery of the
+same channel and of the same link. A deadline that `skew_ms` moved would let a
+later message of a channel arrive before an earlier one, which Erlang never
+does. A delivery that `drop_p` dropped would lose a message that the network
+decided to deliver. See `set_faults/1`.
+
+With no clock running, this is `erlang:send_after/3`.
+""".
+-endif.
+-spec deliver_after(non_neg_integer(), pid() | atom(), term()) -> reference().
+deliver_after(Time, Dest, Msg) ->
+    case running() of
+        false -> erlang:send_after(Time, Dest, Msg);
+        true -> insert_timer(Time, Dest, Msg, send, exact)
     end.
 
 -spec start_timer(non_neg_integer(), pid() | atom(), term()) -> reference().
 start_timer(Time, Dest, Msg) ->
     start_timer(Time, Dest, Msg, []).
 
--spec start_timer(non_neg_integer(), pid() | atom(), term(), list()) -> reference().
+-spec start_timer(integer(), pid() | atom(), term(), list()) -> reference().
 start_timer(Time, Dest, Msg, Opts) ->
     case running() of
         false -> erlang:start_timer(Time, Dest, Msg, Opts);
-        true -> insert_timer(Time, Dest, Msg, timeout)
+        true -> insert_timer(relative(Time, Opts), Dest, Msg, timeout)
+    end.
+
+%% The delay of a timer that is created with `Opts`. With `{abs, true}`, `Time`
+%% is an absolute Erlang monotonic time in milliseconds, as for
+%% `erlang:start_timer/4`, and the delay is counted from the virtual clock. A
+%% time that has passed gives a delay of 0.
+relative(Time, Opts) ->
+    case proplists:get_value(abs, Opts, false) of
+        true -> max(0, Time - monotonic_time(millisecond));
+        false -> Time
     end.
 
 -if(?DOCATTRS).
@@ -483,7 +518,12 @@ insert_timer(Time, Dest, Msg, Kind) ->
 %% The `andalso` short-circuits, so an exempt timer draws nothing from the fault
 %% RNG. That keeps the stream a function of the faultable timers alone rather
 %% than of how many receives happened to be armed alongside them.
--spec insert_timer(non_neg_integer(), pid() | atom(), term(), send | timeout, faultable | exempt) ->
+%%
+%% `exact` has neither fault: its deadline is not skewed and it is not dropped.
+%% See `deliver_after/3`.
+-spec insert_timer(
+    non_neg_integer(), pid() | atom(), term(), send | timeout, faultable | exempt | exact
+) ->
     reference().
 insert_timer(Time, Dest, Msg, Kind, Fault) ->
     case realtime_running() of
@@ -498,7 +538,11 @@ real_timer(Time, Dest, Msg, timeout) -> erlang:start_timer(Time, Dest, Msg).
 sim_timer(Time, Dest, Msg, Kind, Fault) ->
     Ref = make_ref(),
     Seq = ets:update_counter(?STATE, seq, 1),
-    Deadline = now_ms() + skew(Time),
+    Deadline =
+        case Fault of
+            exact -> now_ms() + Time;
+            _ -> now_ms() + skew(Time)
+        end,
     Key = {Deadline, Seq},
     Drop = Fault =:= faultable andalso roll_drop(),
     ets:insert(?TIMERS, {Key, Ref, Dest, Msg, Kind, Drop}),
@@ -704,8 +748,12 @@ meaningful to `read_timer/1` and `cancel_timer/1`.
 through `arm_after/2` — a rewritten `receive ... after`, a rewritten
 `timer:sleep/1`, or `eta_net:call/3`'s timeout — is skewed but never dropped;
 see `arm_after/2` for why. `skew_ms`
-applies to everything, which is what makes it the knob for the tie between two
+applies to both, which is what makes it the knob for the tie between two
 timeouts written with the same number.
+
+**Neither reaches the delivery of a delayed message.** `eta_net` chooses the time
+of a delivery so that the messages of a channel arrive in send order, and arms
+it with `deliver_after/3`, which is exact.
 """.
 -endif.
 -spec set_faults(fault_opts()) -> ok.

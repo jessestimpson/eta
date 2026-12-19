@@ -39,6 +39,13 @@ A timed-out worker is killed, so a late result never reaches the caller.
 A call from a process on no simulated node, or to a node the network doesn't know,
 is the real `rpc` or `erpc` call.
 
+The function of a call is named with atoms, so `eta_transform` did not rewrite
+it. The worker points these functions at `eta_ns` and `eta_net`, as the transform
+does for a direct call: `erlang:whereis/1`, `registered/0`, `register/2`,
+`unregister/1`, `node/0` and `nodes/0`, and `persistent_term:get/1,2`, `put/2`
+and `erase/1`. Any other function is called as it is. A function of a module
+without the transform reads the names of the VM.
+
 *This documentation is LLM-generated. See the AI disclosure in `README.md`.*
 """.
 -endif.
@@ -257,5 +264,25 @@ finish(Reason) ->
     end,
     exit(Reason).
 
-apply_job({M, F, A}) -> apply(M, F, A);
-apply_job(Fun) -> Fun().
+apply_job({M, F, A}) ->
+    {M1, F1} = on_node(M, F, length(A)),
+    apply(M1, F1, A);
+apply_job(Fun) ->
+    Fun().
+
+%% A call names its function with atoms, so `eta_transform` did not rewrite it.
+%% A function that reads the names or the identity of the node is pointed at the
+%% module that `eta_transform` points a direct call at. Without this, a call
+%% such as `rpc:call(Node, erlang, whereis, [Name])` reads the names of the VM
+%% and not the names of `Node`.
+on_node(erlang, whereis, 1) -> {eta_ns, whereis};
+on_node(erlang, registered, 0) -> {eta_ns, registered};
+on_node(erlang, register, 2) -> {eta_ns, register};
+on_node(erlang, unregister, 1) -> {eta_ns, unregister};
+on_node(erlang, node, 0) -> {eta_net, node};
+on_node(erlang, nodes, 0) -> {eta_net, nodes};
+on_node(persistent_term, get, 1) -> {eta_ns, pt_get};
+on_node(persistent_term, get, 2) -> {eta_ns, pt_get};
+on_node(persistent_term, put, 2) -> {eta_ns, pt_put};
+on_node(persistent_term, erase, 1) -> {eta_ns, pt_erase};
+on_node(M, F, _Arity) -> {M, F}.
