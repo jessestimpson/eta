@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (TBD)
+## 0.2.1 (2026-12-19)
 
 ### Enhancements
 
