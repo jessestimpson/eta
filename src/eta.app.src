@@ -5,7 +5,7 @@
     {description,
         "Deterministic simulation testing for the BEAM: a serializing scheduler, "
         "a virtual clock, and a driver that turns a seed into a replayable run."},
-    {vsn, "0.2.0"},
+    {vsn, "0.2.1"},
     {registered, []},
     %% No `mod` entry: `eta` starts nothing of its own. `eta_time` and `eta_log`
     %% own named ETS tables created on demand and torn down with the run.

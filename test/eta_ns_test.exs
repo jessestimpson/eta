@@ -222,6 +222,28 @@ defmodule EtaNsTest do
       assert on(:c, fn -> @f.pt_get(key) end) == :vm
       assert on(:a, fn -> @f.pt_get(key) end) == :a
     end
+
+    test "a killed node loses its keys, and the other nodes keep theirs" do
+      key = {__MODULE__, make_ref()}
+      on(:a, fn -> @f.pt_put(key, :a) end)
+      on(:b, fn -> @f.pt_put(key, :b) end)
+
+      :ok = @net.kill_node(:b)
+
+      assert on(:a, fn -> @f.pt_get(key) end) == :a
+      # The node boots again, as placing a process on it does.
+      assert on(:b, fn -> @f.pt_get(key) end) == :undefined
+    end
+
+    test "the keys of every node end with the network" do
+      key = {__MODULE__, make_ref()}
+      on(:a, fn -> @f.pt_put(key, :a) end)
+
+      :ok = @net.stop()
+      start()
+
+      assert on(:a, fn -> @f.pt_get(key) end) == :undefined
+    end
   end
 
   describe "off a node" do

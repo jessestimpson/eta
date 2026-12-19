@@ -533,6 +533,8 @@ stop() ->
         end,
         [?STATE, ?CHAN, ?PLACE, ?CALLS, ?MONS, ?DEAD, ?SPAWNERS]
     ),
+    %% The nodes end with the network, and their persistent terms with them.
+    ok = eta_ns:forget_nodes(),
     ok.
 
 -if(?DOCATTRS).
@@ -3654,7 +3656,8 @@ The function does the following, in this order:
 4. It kills every located process on the node, placed and attached, and waits
    until each process has exited. It also cancels the timers of these processes.
 5. It applies a disk crash to the files of the node, when a disk is running. See
-   `eta_disk:crash/1`.
+   `eta_disk:crash/1`. It erases the `persistent_term` keys of the node. See
+   `eta_ns`.
 6. It marks the node as down and disconnects every node that is connected to it.
    The `monitor_nodes/1` subscribers of those nodes receive `{nodedown, Node}`,
    with the reason `connection_closed`.
@@ -3739,6 +3742,8 @@ kill_node(Node, Opts) ->
     %% simulated disk decides what the node's unsynced writes left behind. A
     %% no-op with no disk running. See `eta_disk:crash/1`.
     ok = eta_disk:node_killed(Node),
+    %% The persistent terms of the node end with the node. See `eta_ns`.
+    ok = eta_ns:forget_node(Node),
     ok = node_down(Node, Dying),
     case maps:find(signal, Opts) of
         error -> ok;
@@ -4236,7 +4241,9 @@ schedule_live(From, Dest, Msg, Tag, Delay) ->
             _ = log_message(From, Dest, Msg, Tag, delivered),
             deliver(Dest, Msg);
         At ->
-            Ref = eta_time:send_after(At - Now, Dest, Msg),
+            %% Exact, so that a timer fault cannot move the delivery past a
+            %% later one of the same channel. See `eta_time:deliver_after/3`.
+            Ref = eta_time:deliver_after(At - Now, Dest, Msg),
             _ = log_message(From, Dest, Msg, Tag, {delayed, At - Now, Ref}),
             true = ets:insert(?CHAN, {{chan, From, Dest}, At, [{At, Ref} | Pending]}),
             ok = put_link_last(Link, At),

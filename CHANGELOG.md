@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1 (TBD)
+
+### Enhancements
+
+- `eta_beam` holds the rewrite of compiled modules: `instrument/1`,
+  `transform/1` and `transform_path/1`. An Erlang project can call
+  `eta_beam:instrument/1`. `Eta.Beam` is a wrapper of it.
+- `eta_disk` tracks `prim_file:delete/1` and `prim_file:rename/2`.
+- `eta_time:send_after/4` and `eta_time:start_timer/4` accept `{abs, true}`.
+- `eta_rpc` runs `erlang:whereis/1`, `registered/0`, `register/2`,
+  `unregister/1`, `node/0`, `nodes/0` and `persistent_term:get/1,2`, `put/2`,
+  `erase/1` in the namespace of the node of the call.
+
+### Bug fixes
+
+- `eta_net:kill_node/2` erases the `persistent_term` keys of the node that it
+  kills, and `eta_net:stop/0` erases the keys of every node. A node that
+  booted again read the keys of its previous run.
+- The timer faults `skew_ms` and `drop_p` no longer apply to the delivery of a
+  delayed message. With `skew_ms`, a later message of a channel arrived
+  before an earlier one. `eta_net` arms the delivery with the new function
+  `eta_time:deliver_after/3`.
+
 ## 0.2.0 (2026-12-19)
 
 ### Enhancements
