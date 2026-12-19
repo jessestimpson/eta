@@ -9,6 +9,9 @@ defmodule Eta.MixProject do
       erlc_paths: erlc_paths(Mix.env()),
       erlc_options: erlc_options(Mix.env()),
       elixirc_paths: ["lib"],
+      # `test/support/*.ex` are fixtures that tests compile on demand. They are
+      # not test files, so ExUnit does not report them as unmatched.
+      test_ignore_filters: [&String.starts_with?(&1, "test/support/")],
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       dialyzer: dialyzer(),

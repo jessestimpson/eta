@@ -33,7 +33,7 @@
 ).
 
 -export([start_link/1, start_link/2, start/1, start_link_named/2, start_named/2]).
--export([drive/2, sync_drive/2, who/1, state/1, stop/1]).
+-export([drive/2, cast/2, sync_drive/2, who/1, state/1, stop/1]).
 -export([init/1, handle_event/3, handle_sync_event/4, handle_info/3, terminate/3, code_change/4]).
 -export([a/2, a/3, b/2, b/3]).
 
@@ -53,6 +53,10 @@ drive(Pid, Op) ->
     ok = gen_fsm:send_event(Pid, Op),
     _ = sys:get_state(Pid),
     ok.
+
+%% An asynchronous operation without the barrier, for an operation that ends
+%% the process: `sys:get_state/1` would then exit the caller.
+cast(Pid, Op) -> gen_fsm:send_event(Pid, Op).
 
 %% An operation issued as a synchronous event, for the `{reply, ...}` shapes.
 sync_drive(Pid, Op) ->

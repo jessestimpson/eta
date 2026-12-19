@@ -24,7 +24,12 @@ defmodule EtaVmWaitTest do
 
   defp in_peer(schedulers, fun) do
     paths = Enum.flat_map(:code.get_path(), fn path -> [~c"-pa", path] end)
-    args = [~c"+S", Integer.to_charlist(schedulers)] ++ paths
+    # The peer prints its log output to standard output, outside ExUnit's
+    # log capture. The test asserts on the return of the run, so the peer
+    # logs only errors.
+    args =
+      [~c"+S", Integer.to_charlist(schedulers), ~c"-kernel", ~c"logger_level", ~c"error"] ++ paths
+
     {:ok, peer, _node} = :peer.start(%{connection: :standard_io, args: args})
 
     try do

@@ -161,7 +161,7 @@ defmodule EtaFsmTest do
     test "hibernate is refused rather than left on the real clock", %{pid: pid} do
       Process.flag(:trap_exit, true)
       ref = Process.monitor(pid)
-      :ok = :gen_fsm.send_event(pid, {:arm, :hibernate})
+      :ok = @sut.cast(pid, {:arm, :hibernate})
 
       assert_receive {:DOWN, ^ref, :process, ^pid,
                       {{:eta_fsm, {:unsupported_timeout, :hibernate, _}}, _}}
