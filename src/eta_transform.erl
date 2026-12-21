@@ -945,7 +945,8 @@ local_functions(Forms) ->
 %% which matters for nested calls like
 %% `erlang:send_after(erlang:monotonic_time(), P, M)`.
 walk(Node, Locals) when is_tuple(Node) ->
-    rewrite(list_to_tuple([walk(E, Locals) || E <- tuple_to_list(Node)]), Locals);
+    Call = rewrite(list_to_tuple([walk(E, Locals) || E <- tuple_to_list(Node)]), Locals),
+    spawn_mfa(Call, fun(C) -> rewrite(C, Locals) end);
 walk(Nodes, Locals) when is_list(Nodes) ->
     [walk(E, Locals) || E <- Nodes];
 walk(Node, _Locals) ->
@@ -1060,6 +1061,83 @@ rewrite({call, Anno, {atom, FAnno, Fun}, Args}, Locals) ->
     end;
 rewrite(Node, _Locals) ->
     Node.
+
+%% `spawn(M, F, Args)` and the other spawns that name a function. The child
+%% calls `M:F`, and that call is not written in the module, so no rewrite reaches
+%% it: `spawn_monitor(net_kernel, connect_node, [N])` connected the real node
+%% while `spawn_monitor(fun() -> net_kernel:connect_node(N) end)` connected the
+%% simulated one. With `M` and `F` literal and `Args` a literal list, the call
+%% `M:F(A1, ..., An)` goes through the rewrite of the pass, and the spawn names
+%% the function that the rewrite gives. A rewrite that changes an argument, and
+%% not only the order of the arguments, is not taken: the parent evaluates
+%% `Args`, and the changed argument would be evaluated in the parent.
+%%
+%% The key is the spawn after the rewrite of the spawn itself, so both passes
+%% see `eta_sched`. The value is the position of `M` in the arguments.
+-define(MFA_SPAWNS, #{
+    {spawn, 3} => 1,
+    {spawn, 4} => 2,
+    {spawn_link, 3} => 1,
+    {spawn_link, 4} => 2,
+    {spawn_monitor, 3} => 1,
+    {spawn_monitor, 4} => 2,
+    {spawn_opt, 4} => 1,
+    {spawn_opt, 5} => 2,
+    {plib_spawn, 3} => 1,
+    {plib_spawn, 4} => 2,
+    {plib_spawn_link, 3} => 1,
+    {plib_spawn_link, 4} => 2,
+    {plib_spawn_opt, 4} => 1,
+    {plib_spawn_opt, 5} => 2
+}).
+
+spawn_mfa(
+    {call, Anno, {remote, _, {atom, _, eta_sched}, {atom, _, Fun}} = Callee, Args} = Call, Rewrite
+) ->
+    case maps:find({Fun, length(Args)}, ?MFA_SPAWNS) of
+        {ok, Pos} ->
+            case lists:split(Pos - 1, Args) of
+                {Before, [{atom, MAnno, _} = M, {atom, _, _} = F, List | After]} ->
+                    case list_elements(List, []) of
+                        {ok, Elements} ->
+                            case Rewrite({call, MAnno, {remote, MAnno, M, F}, Elements}) of
+                                {call, _, {remote, _, M, F}, Elements} ->
+                                    Call;
+                                {call, _, {remote, _, {atom, _, _} = M2, {atom, _, _} = F2},
+                                    Elements2} ->
+                                    case
+                                        lists:all(
+                                            fun(E) -> lists:member(E, Elements) end, Elements2
+                                        )
+                                    of
+                                        true ->
+                                            List2 = lists:foldr(
+                                                fun(E, T) -> {cons, MAnno, E, T} end,
+                                                {nil, MAnno},
+                                                Elements2
+                                            ),
+                                            {call, Anno, Callee, Before ++ [M2, F2, List2 | After]};
+                                        false ->
+                                            Call
+                                    end;
+                                _ ->
+                                    Call
+                            end;
+                        error ->
+                            Call
+                    end;
+                _ ->
+                    Call
+            end;
+        error ->
+            Call
+    end;
+spawn_mfa(Node, _Rewrite) ->
+    Node.
+
+list_elements({nil, _}, Acc) -> {ok, lists:reverse(Acc)};
+list_elements({cons, _, H, T}, Acc) -> list_elements(T, [H | Acc]);
+list_elements(_, _) -> error.
 
 %% ---------------------------------------------------------------------------
 %% Network pass — points sends at `eta_net`, unless `-eta_net(false)`
@@ -1669,7 +1747,8 @@ net_enabled([]) -> true.
 %% not: `-eta_net(false)` has to be able to turn it off without taking the timer
 %% and spawn rewriting with it.
 net_walk(Node, Locals) when is_tuple(Node) ->
-    net_rewrite(list_to_tuple([net_walk(E, Locals) || E <- tuple_to_list(Node)]), Locals);
+    Call = net_rewrite(list_to_tuple([net_walk(E, Locals) || E <- tuple_to_list(Node)]), Locals),
+    spawn_mfa(Call, fun(C) -> net_rewrite(C, Locals) end);
 net_walk(Nodes, Locals) when is_list(Nodes) ->
     [net_walk(E, Locals) || E <- Nodes];
 net_walk(Node, _Locals) ->
