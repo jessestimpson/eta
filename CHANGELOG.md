@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2 (TBD)
+
+### Bug fixes
+
+- A spawn that names a function, such as
+  `spawn_monitor(net_kernel, connect_node, [N])`, runs the function that the
+  transform gives for the call. The child called the real
+  `net_kernel:connect_node/1`, and the fun form called
+  `eta_net:connect_node/1`. The module, the function and the argument list
+  must be literal.
+
 ## 0.2.1 (2026-12-19)
 
 ### Enhancements
