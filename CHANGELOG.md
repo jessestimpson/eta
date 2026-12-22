@@ -10,6 +10,10 @@
   `net_kernel:connect_node/1`, and the fun form called
   `eta_net:connect_node/1`. The module, the function and the argument list
   must be literal.
+- A step no longer ends in a time-out after 5 ms when the process of the step
+  has the status `suspended`. The VM suspends a process for a short time during
+  some calls. The scheduler now waits until `step_timeout`.
+  ([#41](https://github.com/jessestimpson/eta/issues/41))
 
 ## 0.2.1 (2026-12-19)
 

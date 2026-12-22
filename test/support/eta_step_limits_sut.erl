@@ -11,7 +11,7 @@
 %% `eta_run:run/2'. The operation `slow' makes the worker wait in a dirty NIF
 %% for the number of milliseconds of the configuration key `wait'.
 
--export([waits/2, spins/2]).
+-export([waits/2, spins/2, suspended/2]).
 -export([init/2, processes/1, generate/2, execute/2, check/1, terminate/1]).
 
 %% One step of a process that waits `WaitMs' milliseconds in a dirty NIF, which
@@ -27,6 +27,33 @@ waits(Opts, WaitMs) ->
 -spec spins(map(), non_neg_integer()) -> {non_neg_integer(), boolean()}.
 spins(Opts, N) ->
     one_step(Opts, fun() -> 0 = count(N) end).
+
+%% One step of a process that another process suspends for `SuspendMs'
+%% milliseconds in the middle of the step. The VM also suspends a process for
+%% a short time during some calls.
+-spec suspended(map(), non_neg_integer()) -> {non_neg_integer(), boolean()}.
+suspended(Opts, SuspendMs) ->
+    Resumed = atomics:new(1, []),
+    Helper = spawn(fun() ->
+        receive
+            {suspend, Pid} ->
+                true = erlang:suspend_process(Pid),
+                timer:sleep(SuspendMs),
+                ok = atomics:put(Resumed, 1, 1),
+                true = erlang:resume_process(Pid)
+        end
+    end),
+    one_step(Opts, fun() ->
+        Helper ! {suspend, self()},
+        ok = await_resumed(Resumed)
+    end).
+
+%% The function has no `receive', so the step does not end here.
+await_resumed(Resumed) ->
+    case atomics:get(Resumed, 1) of
+        1 -> ok;
+        0 -> await_resumed(Resumed)
+    end.
 
 count(0) -> 0;
 count(N) -> count(N - 1).
