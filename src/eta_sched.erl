@@ -285,11 +285,9 @@ A seed reproduces a run only when `stats/1` reports all of the following:
 
 A step ends in a time-out under one of these conditions:
 
-- The process is still suspended when a wait of 5 ms for a trace event ends.
-  The resume had no effect.
 - The awaited trace event does not arrive during the time of the option
-  `step_timeout`, while the process is alive and not suspended. The default is
-  1000 ms. The scheduler waits in periods of 5 ms.
+  `step_timeout`, while the process is alive. The default is 1000 ms. The
+  scheduler waits in periods of 5 ms.
 - The scheduler handles as many trace events as the option `max_step_events`
   without the awaited event, or the process is scheduled out that many times
   without blocking. The default is 100000.
@@ -452,7 +450,7 @@ options for such a system. See `new/1`.
 %% suspension point was chosen by wall clock. Nothing reported it.
 %%
 %% Polling instead makes the wait a question about the process rather than about
-%% the clock: keep waiting while it is alive and not suspended, since the event
+%% the clock: keep waiting while it is alive, since the event
 %% is then either in flight or imminent. The bound survives only to stop a
 %% genuinely wedged process hanging a test suite, which is why it is generous.
 %%
@@ -3339,13 +3337,13 @@ await_event(St, Pid, Want, Budget, Patience) when Budget > 0, Patience > 0 ->
         case status(Pid) of
             dead ->
                 {exited, St};
-            suspended ->
-                %% The resume did not take, so this process is not going to run
-                %% and no event is coming. The one case where giving up is right.
-                {timeout, St};
             _ ->
-                %% Alive and not suspended, so it is running, runnable, or about
-                %% to be scheduled in. The event is in flight.
+                %% Alive, so it is running, runnable, or about to be scheduled
+                %% in. The event is in flight.
+                %%
+                %% The status `suspended` does not end the wait. The VM
+                %% suspends a process for a short time during some calls, and
+                %% resumes it without an action of the scheduler.
                 await_event(St, Pid, Want, Budget, Patience - 1)
         end
     end;

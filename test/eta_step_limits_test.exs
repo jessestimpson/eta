@@ -34,6 +34,15 @@ defmodule EtaStepLimitsTest do
     test "a wait of 1500 ms stays below a step_timeout of infinity" do
       assert @sut.waits(%{step_timeout: :infinity}, 1500) == {0, true}
     end
+
+    # See https://github.com/jessestimpson/eta/issues/41
+    test "a process that is suspended for 100 ms does not end a step with the default" do
+      assert @sut.suspended(%{}, 100) == {0, true}
+    end
+
+    test "a process that is suspended for 300 ms ends a step with a step_timeout of 50 ms" do
+      assert @sut.suspended(%{step_timeout: 50}, 300) == {1, false}
+    end
   end
 
   describe "max_step_events" do
