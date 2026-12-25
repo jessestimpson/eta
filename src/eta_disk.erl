@@ -97,8 +97,42 @@ With `error_p` above 0, a tracked `write/2`, `pwrite/3`, `sync/1`,
 `datasync/1`, `write_file/2` or `rename/2` fails with that probability.
 
 - A failed write stores a prefix of the data and returns `{error, enospc}`.
-- A failed sync returns `{error, eio}`. The contents stay not durable.
+- A failed sync returns `{error, eio}`. The contents stay not durable. See also
+  "The `drop` policy".
 - A failed rename does nothing and returns `{error, eio}`.
+
+## The `drop` policy
+
+The `failed_sync` key of the policy states what happens to the data of a file
+after a sync of the file fails. With `keep`, which is the default, the data
+stays not durable, and the next successful sync makes it durable.
+
+Some file systems do not behave in that way. On Linux, `fsync(2)` reports a
+failed write of a page once and can mark the page as clean. The page stays in
+memory, so a reader still sees the data. The next `fsync(2)` has nothing to
+write for that page, and reports success. The data is lost when the machine
+crashes.
+
+With `failed_sync => drop`, the disk models that behaviour:
+
+- **A failed sync of a file** drops the data that was not durable. Every reader
+  still sees the data until a crash.
+- **A later sync** makes the other contents of the file durable, and returns
+  `ok`. The dropped data stays not durable.
+- **A write over dropped bytes** makes those bytes ordinary data again. The next
+  successful sync makes them durable. The same is true of data that is written
+  to a new file.
+- **A crash** loses the dropped data. A dropped byte has the value that it had on
+  the disk, or 0 if the file did not hold that byte. Dropped data at the end of
+  the file is removed from the file.
+
+A system that is started again after a failed sync, on a machine that did not
+crash, can therefore read data that no later sync makes durable. The system must
+write the data again.
+
+The policy acts on file contents. A failed sync of a directory leaves the
+directory operations not durable, and the next sync of the directory makes them
+durable.
 
 ## Limits
 
@@ -117,6 +151,9 @@ With `error_p` above 0, a tracked `write/2`, `pwrite/3`, `sync/1`,
 - `eta_transform` does not rewrite a call to `flush/0`. A system that issues
   `F_FULLFSYNC` through a NIF calls `flush/0` next to that call, or the harness
   calls it.
+- Under the `drop` policy, data is dropped and written again by the byte. A real
+  system does both by the page, so a real write can also store dropped data that
+  is in the same page.
 - A module that the transform did not rewrite uses real handles. A sync through
   such a handle makes nothing durable in the simulation. Recompile every module
   of the system after the transform changes.
@@ -161,7 +198,10 @@ With `error_p` above 0, a tracked `write/2`, `pwrite/3`, `sync/1`,
 -export_type([policy/0]).
 
 -type policy() :: #{
-    error_p => float(), lose_on_kill => boolean(), sync => durable | barrier
+    error_p => float(),
+    lose_on_kill => boolean(),
+    sync => durable | barrier,
+    failed_sync => keep | drop
 }.
 
 -define(STATE, eta_disk_state).
@@ -174,6 +214,9 @@ With `error_p` above 0, a tracked `write/2`, `pwrite/3`, `sync/1`,
 %% `{Seq, Node, Path, Contents}` for each sync of a file under the `barrier`
 %% policy that is not flushed: the contents of the file at the sync.
 -define(BARRIERS, eta_disk_barriers).
+%% `{Path, Node, Ranges}` for each file with data that a failed sync dropped.
+%% `Ranges` is a sorted list of `{From, To}`, without the byte at `To`.
+-define(DROPPED, eta_disk_dropped).
 
 -define(COUNTERS, [
     syncs,
@@ -187,7 +230,9 @@ With `error_p` above 0, a tracked `write/2`, `pwrite/3`, `sync/1`,
     ops_undone,
     flushes,
     barriers_kept,
-    barriers_undone
+    barriers_undone,
+    syncs_dropped,
+    syncs_incomplete
 ]).
 
 %% ---------------------------------------------------------------------------
@@ -222,6 +267,7 @@ start(Opts) ->
     ?DIRTY = ets:new(?DIRTY, [named_table, public, set]),
     ?OPS = ets:new(?OPS, [named_table, public, ordered_set]),
     ?BARRIERS = ets:new(?BARRIERS, [named_table, public, ordered_set]),
+    ?DROPPED = ets:new(?DROPPED, [named_table, public, set]),
     Seed = maps:get(seed, Opts, 0),
     ets:insert(?STATE, [
         {rand, rand:seed_s(exsss, {Seed + 5, Seed + 17, Seed + 31})},
@@ -248,7 +294,7 @@ stop() ->
                 error:badarg -> ok
             end
         end,
-        [?STATE, ?OPEN, ?DIRTY, ?OPS, ?BARRIERS]
+        [?STATE, ?OPEN, ?DIRTY, ?OPS, ?BARRIERS, ?DROPPED]
     ),
     ok.
 
@@ -271,9 +317,13 @@ Sets the policy.
   the file are durable. With `barrier`, the sync records the contents, and the
   contents are durable after the next `flush/0` of the node. Defaults to
   `durable`. See "The `barrier` policy" in the module doc.
+- `failed_sync` — what a failed sync of a tracked file does with the data that is
+  not durable. With `keep`, the next successful sync makes the data durable. With
+  `drop`, no later sync does. Defaults to `keep`. See "The `drop` policy" in the
+  module doc.
 
 A key that is absent is set to its default. An unknown key or an unknown value
-of `sync` raises an error.
+of `sync` or `failed_sync` raises an error.
 """.
 -endif.
 -spec set_policy(policy()) -> ok.
@@ -290,16 +340,19 @@ policy() ->
     ets:lookup_element(?STATE, policy, 2).
 
 merge_policy(Policy) ->
-    case maps:keys(Policy) -- [error_p, lose_on_kill, sync] of
+    case maps:keys(Policy) -- [error_p, lose_on_kill, sync, failed_sync] of
         [] -> ok;
         Unknown -> error({eta_disk, {unknown_policy_keys, Unknown}})
     end,
-    Merged = maps:merge(#{error_p => 0.0, lose_on_kill => true, sync => durable}, Policy),
-    case maps:get(sync, Merged) of
-        durable -> Merged;
-        barrier -> Merged;
-        Sync -> error({eta_disk, {unknown_sync_policy, Sync}})
-    end.
+    Defaults = #{error_p => 0.0, lose_on_kill => true, sync => durable, failed_sync => keep},
+    Merged = #{sync := Sync, failed_sync := FailedSync} = maps:merge(Defaults, Policy),
+    _ =
+        lists:member(Sync, [durable, barrier]) orelse
+            error({eta_disk, {unknown_sync_policy, Sync}}),
+    _ =
+        lists:member(FailedSync, [keep, drop]) orelse
+            error({eta_disk, {unknown_failed_sync_policy, FailedSync}}),
+    Merged.
 
 -if(?DOCATTRS).
 -doc """
@@ -318,6 +371,10 @@ What the disk did.
   that the crash undid. Under that policy, `files_kept` counts the files that a
   crash left unchanged, `files_lost` counts the files that a crash changed, and
   `files_torn` stays 0.
+- `syncs_dropped` — under the `drop` policy, failed syncs that dropped data.
+- `syncs_incomplete` — successful syncs of a file with dropped data that was not
+  written again. Such a sync returned `ok` and did not make every byte that a
+  reader sees durable.
 
 A run whose `crashes` is above 0 and whose `files_torn`, `files_lost` and
 `ops_undone` are all 0 lost nothing: every crash found only durable data.
@@ -381,6 +438,7 @@ crash(Node) ->
         durable -> lists:foreach(fun roll_back/1, Dirty);
         barrier -> undo_barriers(Barriers, Dirty)
     end,
+    true = ets:match_delete(?DROPPED, {'_', Node, '_'}),
     ok.
 
 %% A crash under the `barrier` policy. The seed keeps a prefix of the syncs of
@@ -426,6 +484,7 @@ node_killed(Node) ->
 undo({create, Path}) ->
     _ = prim_file:delete(Path),
     true = ets:delete(?DIRTY, Path),
+    true = ets:delete(?DROPPED, Path),
     true = ets:match_delete(?BARRIERS, {'_', '_', Path, '_'}),
     ok;
 undo({delete, Path, Contents}) ->
@@ -434,6 +493,7 @@ undo({delete, Path, Contents}) ->
 undo({rename, From, To, Overwritten}) ->
     _ = prim_file:rename(To, From),
     ok = move_dirty(To, From),
+    ok = move_dropped(To, From),
     ok = move_barriers(To, From),
     case Overwritten of
         none -> ok;
@@ -445,15 +505,22 @@ undo({rename, From, To, Overwritten}) ->
 roll_back(Row = {Path, _Node, Durable}) ->
     true = ets:delete_object(?DIRTY, Row),
     Size = byte_size(Durable),
-    case prim_file:read_file(Path) of
+    case writable(Path, Durable) of
         {ok, Durable} ->
             %% Nothing changed since the last sync. No decision is made, so no
-            %% number is drawn.
-            ok;
-        {ok, <<Durable:Size/binary, New/binary>>} ->
+            %% number is drawn. Dropped data is lost.
+            case ets:member(?DROPPED, Path) of
+                true ->
+                    bump(files_lost),
+                    ok = prim_file:write_file(Path, Durable);
+                false ->
+                    ok
+            end;
+        {ok, Contents = <<Durable:Size/binary, New/binary>>} ->
             case cut(byte_size(New)) of
                 Keep when Keep =:= byte_size(New) ->
-                    bump(files_kept);
+                    bump(files_kept),
+                    ok = remove_dropped(Path, Contents);
                 0 ->
                     bump(files_lost),
                     ok = prim_file:write_file(Path, Durable);
@@ -461,10 +528,11 @@ roll_back(Row = {Path, _Node, Durable}) ->
                     bump(files_torn),
                     ok = prim_file:write_file(Path, [Durable, binary:part(New, 0, Keep)])
             end;
-        {ok, _Overwritten} ->
+        {ok, Overwritten} ->
             case draw() < 0.5 of
                 true ->
-                    bump(files_kept);
+                    bump(files_kept),
+                    ok = remove_dropped(Path, Overwritten);
                 false ->
                     bump(files_lost),
                     ok = prim_file:write_file(Path, Durable)
@@ -472,6 +540,14 @@ roll_back(Row = {Path, _Node, Durable}) ->
         {error, _} ->
             %% The file is gone. A deleted file has no contents to decide.
             ok
+    end.
+
+%% A crash keeps the contents of a file that are not durable. The file then has
+%% `Contents', which do not include the dropped data.
+remove_dropped(Path, Contents) ->
+    case ets:member(?DROPPED, Path) of
+        true -> prim_file:write_file(Path, Contents);
+        false -> ok
     end.
 
 %% How many of `N' items remain after a crash. A third of the answers are all
@@ -522,6 +598,7 @@ open_tracked(File, Modes) ->
     case file:open(File, Modes) of
         {ok, Fd} ->
             _ = Kind =:= file andalso not Existed andalso add_op(Path, Node, {create, Path}),
+            _ = Empties andalso ets:delete(?DROPPED, Path),
             true = ets:insert(?OPEN, {Fd, Path, Node, Kind}),
             {ok, Fd};
         Error ->
@@ -538,10 +615,10 @@ write(Fd, Data) ->
             ok = dirty(Path, Node),
             case fault(write_errors) of
                 true ->
-                    _ = file:write(Fd, strict_prefix(Data)),
+                    _ = write_again(Path, Fd, strict_prefix(Data)),
                     {error, enospc};
                 false ->
-                    file:write(Fd, Data)
+                    write_again(Path, Fd, Data)
             end;
         _ ->
             file:write(Fd, Data)
@@ -557,14 +634,37 @@ pwrite(Fd, Location, Data) ->
             ok = dirty(Path, Node),
             case fault(write_errors) of
                 true ->
-                    _ = file:pwrite(Fd, Location, strict_prefix(Data)),
+                    _ = pwrite_again(Path, Fd, Location, strict_prefix(Data)),
                     {error, enospc};
                 false ->
-                    file:pwrite(Fd, Location, Data)
+                    pwrite_again(Path, Fd, Location, Data)
             end;
         _ ->
             file:pwrite(Fd, Location, Data)
     end.
+
+%% Writes, and records that the bytes of the write are no longer dropped. The
+%% position after the write is the end of the bytes, also for a handle that
+%% appends.
+write_again(Path, Fd, Data) ->
+    Result = file:write(Fd, Data),
+    case ets:member(?DROPPED, Path) andalso Result =:= ok of
+        true ->
+            {ok, To} = file:position(Fd, cur),
+            ok = written(Path, To - iolist_size(Data), To);
+        false ->
+            ok
+    end,
+    Result.
+
+%% A handle with the `raw' mode accepts only an integer as the location.
+pwrite_again(Path, Fd, Location, Data) ->
+    Result = file:pwrite(Fd, Location, Data),
+    case ets:member(?DROPPED, Path) andalso Result =:= ok of
+        true -> ok = written(Path, Location, Location + iolist_size(Data));
+        false -> ok
+    end,
+    Result.
 
 -if(?DOCATTRS).
 -doc "`file:truncate/1`. The cut is not durable until a sync.".
@@ -572,10 +672,14 @@ pwrite(Fd, Location, Data) ->
 -spec truncate(file:io_device()) -> ok | {error, term()}.
 truncate(Fd) ->
     case tracked(Fd) of
-        {Path, Node, file} -> ok = dirty(Path, Node);
-        _ -> ok
-    end,
-    file:truncate(Fd).
+        {Path, Node, file} ->
+            ok = dirty(Path, Node),
+            Result = file:truncate(Fd),
+            ok = shortened(Path),
+            Result;
+        _ ->
+            file:truncate(Fd)
+    end.
 
 -if(?DOCATTRS).
 -doc """
@@ -585,6 +689,9 @@ real file is not synced.
 
 Under the `barrier` policy, a sync of a tracked file records the contents of the
 file and makes nothing durable. See "The `barrier` policy" in the module doc.
+
+Under the `drop` policy, a sync does not make data durable that an earlier failed
+sync dropped. See "The `drop` policy" in the module doc.
 """.
 -endif.
 -spec sync(file:io_device()) -> ok | {error, term()}.
@@ -605,12 +712,14 @@ sync(Fd, Real) ->
         {Path, Node, Kind} ->
             case fault(sync_errors) of
                 true ->
+                    _ = Kind =:= file andalso drop(Path),
                     {error, eio};
                 false ->
                     bump(syncs),
+                    _ = ets:member(?DROPPED, Path) andalso bump(syncs_incomplete),
                     case {Kind, maps:get(sync, policy())} of
                         {file, durable} ->
-                            true = ets:delete(?DIRTY, Path),
+                            ok = durable_now(Path),
                             true = ets:match_delete(?BARRIERS, {'_', '_', Path, '_'});
                         {file, barrier} ->
                             ok = barrier(Path, Node);
@@ -621,6 +730,19 @@ sync(Fd, Real) ->
             end
     end.
 
+%% A successful sync under the `durable` policy. A file with dropped data stays
+%% in the table of files that are not durable.
+durable_now(Path) ->
+    case ets:member(?DROPPED, Path) of
+        false ->
+            true = ets:delete(?DIRTY, Path);
+        true ->
+            [{_Path, _Node, Durable}] = ets:lookup(?DIRTY, Path),
+            {ok, Contents} = writable(Path, Durable),
+            true = ets:update_element(?DIRTY, Path, {3, Contents})
+    end,
+    ok.
+
 %% A sync of a file under the `barrier` policy. The sync records the contents
 %% of the file, unless the sync orders nothing new: the file has its durable
 %% contents and no recorded sync, or the file has the contents of its last
@@ -630,12 +752,8 @@ barrier(Path, Node) ->
         [] ->
             ok;
         [{_Path, _Node, Durable}] ->
-            {ok, Contents} = prim_file:read_file(Path),
-            Recorded =
-                case lists:sort(ets:match_object(?BARRIERS, {'_', '_', Path, '_'})) of
-                    [] -> Durable;
-                    Barriers -> element(4, lists:last(Barriers))
-                end,
+            Recorded = synced(Path, Durable),
+            {ok, Contents} = writable(Path, Recorded),
             case Contents of
                 Recorded ->
                     ok;
@@ -644,6 +762,13 @@ barrier(Path, Node) ->
                     true = ets:insert(?BARRIERS, {Seq, Node, Path, Contents}),
                     ok
             end
+    end.
+
+%% The contents of a file as of its last successful sync.
+synced(Path, Durable) ->
+    case lists:sort(ets:match_object(?BARRIERS, {'_', '_', Path, '_'})) of
+        [] -> Durable;
+        Barriers -> element(4, lists:last(Barriers))
     end.
 
 -if(?DOCATTRS).
@@ -679,7 +804,8 @@ flush() ->
 flushed(Path, Contents) ->
     case prim_file:read_file(Path) of
         {ok, Contents} ->
-            true = ets:delete(?DIRTY, Path);
+            true = ets:delete(?DIRTY, Path),
+            true = ets:delete(?DROPPED, Path);
         _ ->
             _ = ets:update_element(?DIRTY, Path, {3, Contents}),
             true
@@ -720,6 +846,7 @@ write_file(Name, Bytes) ->
             false ->
                 prim_file:write_file(Name, Bytes)
         end,
+    true = ets:delete(?DROPPED, Path),
     _ = not Existed andalso exists(Path) andalso add_op(Path, Node, {create, Path}),
     Result.
 
@@ -733,6 +860,7 @@ delete(Name) ->
     case prim_file:delete(Name) of
         ok ->
             true = ets:delete(?DIRTY, Path),
+            true = ets:delete(?DROPPED, Path),
             true = ets:match_delete(?BARRIERS, {'_', '_', Path, '_'}),
             _ = is_binary(Durable) andalso add_op(Path, here(), {delete, Path, Durable}),
             ok;
@@ -764,8 +892,10 @@ rename(From0, To0) ->
                     case prim_file:rename(From0, To0) of
                         ok ->
                             true = ets:delete(?DIRTY, To),
+                            true = ets:delete(?DROPPED, To),
                             true = ets:match_delete(?BARRIERS, {'_', '_', To, '_'}),
                             ok = move_dirty(From, To),
+                            ok = move_dropped(From, To),
                             ok = move_barriers(From, To),
                             ok = move_open(From, To),
                             add_op(To, here(), {rename, From, To, Overwritten}),
@@ -816,6 +946,124 @@ move_dirty(From, To) ->
         [] -> true
     end,
     ok.
+
+move_dropped(From, To) ->
+    case ets:take(?DROPPED, From) of
+        [{_From, Node, Ranges}] -> true = ets:insert(?DROPPED, {To, Node, Ranges});
+        [] -> true
+    end,
+    ok.
+
+%% ---------------------------------------------------------------------------
+%% Dropped data. See "The `drop` policy" in the module doc.
+%% ---------------------------------------------------------------------------
+
+%% A sync of a file failed. Under the `drop` policy, every byte that differs
+%% from the contents as of the last successful sync is dropped. That includes
+%% the bytes that an earlier failed sync dropped.
+drop(Path) ->
+    case {maps:get(failed_sync, policy()), ets:lookup(?DIRTY, Path)} of
+        {drop, [{_Path, Node, Durable}]} ->
+            {ok, Contents} = prim_file:read_file(Path),
+            case changed(synced(Path, Durable), Contents) of
+                [] ->
+                    ok;
+                Ranges ->
+                    bump(syncs_dropped),
+                    true = ets:insert(?DROPPED, {Path, Node, Ranges}),
+                    ok
+            end;
+        _ ->
+            ok
+    end.
+
+%% The range of `Contents' that holds every byte that differs from `Synced'.
+%% The range can hold bytes that are equal in both. Such a byte has the same
+%% value whether it is dropped or not.
+changed(Synced, Contents) ->
+    From = binary:longest_common_prefix([Synced, Contents]),
+    To =
+        case byte_size(Synced) =:= byte_size(Contents) of
+            true -> byte_size(Contents) - binary:longest_common_suffix([Synced, Contents]);
+            false -> byte_size(Contents)
+        end,
+    [{From, To} || From < To].
+
+%% The bytes from `From' to `To' were written, so they are not dropped.
+written(Path, From, To) ->
+    [{_Path, _Node, Ranges}] = ets:lookup(?DROPPED, Path),
+    Left = lists:append([
+        [{A, B} || {A, B} <- [{F, min(T, From)}, {max(F, To), T}], A < B]
+     || {F, T} <- Ranges
+    ]),
+    keep_dropped(Path, Left).
+
+%% The file was cut. A dropped byte after its end no longer exists.
+shortened(Path) ->
+    case ets:lookup(?DROPPED, Path) of
+        [] ->
+            ok;
+        [{_Path, _Node, Ranges}] ->
+            Size = size_of(Path),
+            keep_dropped(Path, [{F, min(T, Size)} || {F, T} <- Ranges, F < Size])
+    end.
+
+keep_dropped(Path, []) ->
+    true = ets:delete(?DROPPED, Path),
+    ok;
+keep_dropped(Path, Ranges) ->
+    true = ets:update_element(?DROPPED, Path, {3, Ranges}),
+    ok.
+
+%% The contents of a file that a sync can make durable: the contents that a
+%% reader sees, without the dropped data. A dropped byte has the value that it
+%% has in `Synced', or 0 after the end of `Synced'. Dropped data at the end of
+%% the file, after the end of `Synced', is absent.
+writable(Path, Synced) ->
+    case {prim_file:read_file(Path), ets:lookup(?DROPPED, Path)} of
+        {{ok, Contents}, [{_Path, _Node, Ranges}]} ->
+            {ok, without_dropped(Contents, Ranges, Synced)};
+        {Read, _} ->
+            Read
+    end.
+
+without_dropped(Contents0, Ranges, Synced) ->
+    {From, To} = lists:last(Ranges),
+    Size = byte_size(Contents0),
+    Contents =
+        case To =:= Size of
+            true -> binary:part(Contents0, 0, max(From, min(Size, byte_size(Synced))));
+            false -> Contents0
+        end,
+    lists:foldl(
+        fun({F, T0}, Acc) ->
+            T = min(T0, byte_size(Acc)),
+            case F < T of
+                true ->
+                    <<Before:F/binary, _:(T - F)/binary, After/binary>> = Acc,
+                    <<Before/binary, (old_bytes(Synced, F, T))/binary, After/binary>>;
+                false ->
+                    Acc
+            end
+        end,
+        Contents,
+        Ranges
+    ).
+
+%% The bytes from `F' to `T' of `Synced', with 0 after its end.
+old_bytes(Synced, F, T) ->
+    Size = byte_size(Synced),
+    Old =
+        case F < Size of
+            true -> binary:part(Synced, F, min(T, Size) - F);
+            false -> <<>>
+        end,
+    Zeros = T - F - byte_size(Old),
+    <<Old/binary, 0:Zeros/unit:8>>.
+
+size_of(Path) ->
+    {ok, Info} = prim_file:read_file_info(Path),
+    element(2, Info).
 
 %% The recorded syncs of a file follow the file through a rename. Each keeps
 %% its place in the order of the syncs.
