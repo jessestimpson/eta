@@ -10,6 +10,7 @@
 -include_lib("eta/include/eta.hrl").
 
 -export([append/3, overwrite/3, replace/3, create/2, remove/2, move/3, read/1]).
+-export([sync/1, patch/3, write_at/3, cut/2]).
 
 %% Appends `Data' to `File'. Syncs the file if `Sync' is true.
 append(File, Data, Sync) ->
@@ -22,6 +23,31 @@ append(File, Data, Sync) ->
         end,
     ok = file:close(Fd),
     {Result, SyncResult}.
+
+%% Syncs `File' and writes nothing.
+sync(File) ->
+    {ok, Fd} = file:open(File, [append, raw, binary]),
+    Result = file:datasync(Fd),
+    ok = file:close(Fd),
+    Result.
+
+%% Writes `Data' at the offset `Location' of `File'. Does not sync the file.
+patch(File, Location, Data) ->
+    {ok, Fd} = file:open(File, [read, write, raw, binary]),
+    ok = file:pwrite(Fd, Location, Data),
+    ok = file:close(Fd).
+
+%% As `patch/3', with `file:position/2' and `file:write/2'.
+write_at(File, Offset, Data) ->
+    {ok, Fd} = file:open(File, [read, write, raw, binary]),
+    ok = file:write(position(Fd, Offset), Data),
+    ok = file:close(Fd).
+
+%% Cuts `File' to `Size' bytes. Does not sync the file.
+cut(File, Size) ->
+    {ok, Fd} = file:open(File, [read, write, raw, binary]),
+    ok = file:truncate(position(Fd, Size)),
+    ok = file:close(Fd).
 
 %% Writes `Data' at the start of `File', over what is there.
 overwrite(File, Data, Sync) ->

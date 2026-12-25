@@ -2,6 +2,14 @@
 
 ## 0.2.2 (TBD)
 
+### Enhancements
+
+- `eta_disk` has the policy key `failed_sync`. With `failed_sync => drop`, a
+  failed sync drops the data that was not durable, and the next sync returns
+  `ok` without that data. `fsync(2)` can behave in this way on Linux. The
+  default, `keep`, is the behaviour of before. `eta_disk:stats/0` has the new
+  counters `syncs_dropped` and `syncs_incomplete`.
+
 ### Bug fixes
 
 - A spawn that names a function, such as
