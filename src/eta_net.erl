@@ -879,23 +879,24 @@ do_call(To, Dest, Req, Timeout) ->
     _ = route(self(), To, {'$gen_call', {self(), Tag}, Req}, tag(Req)),
     Result = wait(Tag, Mon, Timeout),
     true = ets:delete(?MONS, Mon),
+    %% A callee that exits is reported twice under this reference: by the VM,
+    %% and by `notify_exit/2` from the simulated table. A partition is reported
+    %% once, by `sever/3`, and the VM monitor is still armed. `flush` removes one
+    %% message, so what `wait/3` did not take can be one more.
+    true = erlang:demonitor(Mon, [flush]),
+    ok = flush_down(true, 'DOWN', Mon),
     case Result of
         {reply, Reply} ->
-            true = erlang:demonitor(Mon, [flush]),
             ok = check_routed(Tag, To, Req),
             Reply;
         {down, noconnection} ->
-            %% The link went while the call was out. Flushed, because the real
-            %% monitor is still armed and the synthetic DOWN did not consume it.
-            true = erlang:demonitor(Mon, [flush]),
+            %% The link went while the call was out.
             true = ets:delete(?CALLS, Tag),
             exit({{nodedown, node_of(To)}, {eta_net, call, [Dest, Req, Timeout]}});
         {down, Reason} ->
-            true = erlang:demonitor(Mon, [flush]),
             true = ets:delete(?CALLS, Tag),
             exit({Reason, {eta_net, call, [Dest, Req, Timeout]}});
         timeout ->
-            true = erlang:demonitor(Mon, [flush]),
             %% Marked, not deleted. The reply may still be coming — the callee is
             %% alive and may be about to answer, or the answer may be sitting in
             %% the network on a delay — and `reply/2` needs to know this caller

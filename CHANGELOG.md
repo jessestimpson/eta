@@ -12,6 +12,9 @@
 
 ### Bug fixes
 
+- `eta_net:call/3` no longer leaves a `DOWN` message in the mailbox of the
+  caller when the server exits after its reply, or at the time of the
+  time-out. The exit was reported twice, and the call removed one message.
 - A spawn that names a function, such as
   `spawn_monitor(net_kernel, connect_node, [N])`, runs the function that the
   transform gives for the call. The child called the real
