@@ -26,6 +26,20 @@
   some calls. The scheduler now waits until `step_timeout`.
   ([#41](https://github.com/jessestimpson/eta/issues/41))
 
+### Known issues
+
+- A run can crash the VM because of a defect of Erlang/OTP. The VM stops with
+  `no next heap size found` and a size near 2^64, or with a segmentation fault
+  or a bus error. The crash can occur when the scheduler of the VM switches a
+  process out while `binary_to_term/1` decodes a map with more than 32 keys,
+  and the process has the trace flag `running`. `eta_sched` sets this flag for
+  each process that it schedules. A program without eta reproduces the crash on
+  Erlang/OTP 28.3, 28.5.0.11 and 29.1.2, and on the branch `master` of
+  2026-12-28. eta has no workaround. Run the seed again in a new VM. A process
+  without the trace flag does not have this defect.
+- Erlang/OTP 28 before 28.5.0.6 has a similar defect that does not need a trace
+  flag ([GH-11404](https://github.com/erlang/otp/issues/11404)).
+
 ## 0.2.1 (2026-12-19)
 
 ### Enhancements
